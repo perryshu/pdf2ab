@@ -136,6 +136,8 @@ struct LibraryView: View {
                 Text("No readings match “\(searchText)”.")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 80)
+                // Keeps the page from jumping to the middle when the list disappears.
+                Spacer()
             } else {
                 readingRows
             }
