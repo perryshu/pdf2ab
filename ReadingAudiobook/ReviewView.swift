@@ -98,8 +98,16 @@ struct ReviewView: View {
             }
             .onChange(of: scrollTarget) { _, target in
                 guard let target else { return }
-                withAnimation { proxy.scrollTo(target, anchor: .center) }
                 scrollTarget = nil
+                // The list only estimates the height of rows it has not drawn, so a long jump
+                // lands short. Scrolling again once the rows near the target are drawn lands on it.
+                proxy.scrollTo(target, anchor: .center)
+                Task {
+                    for _ in 0..<2 {
+                        try? await Task.sleep(for: .milliseconds(80))
+                        proxy.scrollTo(target, anchor: .center)
+                    }
+                }
             }
         }
     }

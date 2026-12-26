@@ -20,7 +20,7 @@ struct Block: Codable, Hashable, Identifiable, Sendable {
 
     /// Why a block is left out of the audio by default. Every removal can be undone in Review.
     enum Removal: String, Codable, Sendable {
-        case header, footer, pageNumber, footnote, table, figure
+        case header, footer, pageNumber, footnote, table, figure, contents, index, strayMark
 
         var reason: String {
             switch self {
@@ -30,6 +30,9 @@ struct Block: Codable, Hashable, Identifiable, Sendable {
             case .footnote: return "Footnote"
             case .table: return "Table"
             case .figure: return "Figure caption"
+            case .contents: return "Table of contents"
+            case .index: return "Index"
+            case .strayMark: return "Stray mark, nothing to read"
             }
         }
     }

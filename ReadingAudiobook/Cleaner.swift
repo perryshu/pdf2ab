@@ -50,7 +50,7 @@ enum Cleaner {
     // MARK: - Working types
 
     private enum Role: Equatable {
-        case content, header, footer, pageNumber, footnote, table
+        case content, header, footer, pageNumber, footnote, table, contents, index
     }
 
     private struct Entry {
@@ -241,21 +241,34 @@ enum Cleaner {
         }
         markFootnotes(&entries, page: page, bodySize: bodySize)
         markTables(&entries)
+        markIndexOrContents(&entries)
         assignColumns(&entries)
 
         let ordered =
             readingOrder(entries.filter { $0.role == .header })
-            + readingOrder(entries.filter { $0.role == .content || $0.role == .table })
+            + readingOrder(entries.filter { [.content, .table, .contents, .index].contains($0.role) })
             + readingOrder(entries.filter { $0.role == .footnote })
             + readingOrder(entries.filter { $0.role == .footer || $0.role == .pageNumber })
 
         let bodyIsBold = page.lines.filter { abs($0.fontSize - bodySize) < 0.5 }.count(where: \.isBold) * 2
             > page.lines.filter { abs($0.fontSize - bodySize) < 0.5 }.count
-        return group(ordered).map {
+        var drafts = group(ordered).map {
             makeDraft(
                 $0, page: page, bodySize: bodySize, bodyIsBold: bodyIsBold, vocabulary: vocabulary)
         }
+        // A page number outside the margins, or one a scan's text layer sizes like a heading,
+        // is still the first or last thing on the page.
+        let kept = drafts.indices.filter { drafts[$0].block.removal == nil }
+        for index in Set([kept.first, kept.last].compactMap { $0 })
+        where drafts[index].block.text.wholeMatch(of: bareNumber) != nil {
+            drafts[index].block.removal = .pageNumber
+            drafts[index].block.kind = .paragraph
+            drafts[index].block.flag = nil
+        }
+        return drafts
     }
+
+    nonisolated(unsafe) private static let bareNumber = /[-–—]?\s*\d{1,4}\s*[-–—]?/
 
     /// Smaller text with no body-size text below it in the same horizontal span, then any
     /// numbered note under it. OCR measures note lines inconsistently, so a numbered line
@@ -308,6 +321,42 @@ enum Cleaner {
             }
         }
     }
+
+    /// A back-of-book index or a table of contents. Read aloud either is a list of numbers,
+    /// so the whole page is left out; it can be restored in Review.
+    private static func markIndexOrContents(_ entries: inout [Entry]) {
+        let content = entries.indices.filter { entries[$0].role == .content }
+        let referenced = content.count { isReferenceLine(entries[$0].line.text, indexStyle: false) }
+        let indexed = content.count { isReferenceLine(entries[$0].line.text, indexStyle: true) }
+        let hasContentsTitle = content.contains {
+            entries[$0].line.text.trimmingCharacters(in: .whitespaces).wholeMatch(of: contentsTitle) != nil
+        }
+        let role: Role
+        if hasContentsTitle && referenced >= 3 {
+            role = .contents
+        } else if content.count >= 8 && indexed * 10 >= content.count * 6 {
+            role = .index
+        } else {
+            return
+        }
+        // Small type on these pages is part of the list, not footnotes.
+        for index in entries.indices where [.content, .footnote].contains(entries[index].role) {
+            entries[index].role = role
+        }
+    }
+
+    /// Ends in page numbers, after a comma in an index ("Calvin, John, 10, 37") or not in a
+    /// table of contents ("Paul's Preaching 44"), or is mostly numbers ("5:17 37, 77").
+    private static func isReferenceLine(_ text: String, indexStyle: Bool) -> Bool {
+        let visible = text.filter { !$0.isWhitespace }
+        let pattern = indexStyle ? indexEntryEnd : endsInPageNumber
+        return text.firstMatch(of: pattern) != nil
+            || (!visible.isEmpty && visible.count(where: \.isLetter) * 2 < visible.count)
+    }
+
+    nonisolated(unsafe) private static let endsInPageNumber = /(?:^|[\s,])\d{1,3}(?:\s*[-–]\s*\d{1,3})?[.,;]?$/
+    nonisolated(unsafe) private static let indexEntryEnd = /,\s*\d{1,3}(?:\s*[-–]\s*\d{1,3})?[.,;]?$/
+    nonisolated(unsafe) private static let contentsTitle = /(?i)(?:table\s+of\s+)?contents/
 
     /// Two or more nearby rows that each split into three or more pieces.
     private static func markTables(_ entries: inout [Entry]) {
@@ -406,6 +455,15 @@ enum Cleaner {
         /^(?:[•▪◦‣●○■□–—*-]\s+|\(?\d{1,2}[.)](?:\s+|(?=[A-Z]))|\(?[a-zA-Z][.)]\s+)/
     nonisolated(unsafe) private static let footnoteStart = /^(?:\d{1,3}|[*†‡§])\s*\S/
     nonisolated(unsafe) private static let numberedNote = /^(?:\d{1,3}\.|[*†‡§])\s+\S/
+    nonisolated(unsafe) private static let bullet = /^[•▪◦‣●○■□]\s+/
+    nonisolated(unsafe) private static let plainNumberMarker = /^\d{1,2}[.)]\s*[A-Z]/
+    /// "D. J. A. Clines", "C. H. Dodd": a name, not item "D."
+    nonisolated(unsafe) private static let initials = /^[A-Z]\.\s*[A-Z]\./
+
+    static func startsWithListMarker(_ text: String) -> Bool {
+        text.firstMatch(of: listMarker) != nil && text.firstMatch(of: initials) == nil
+    }
+
     nonisolated(unsafe) private static let bareListMarker = /(?:\d{1,3}|[a-zA-Z]|[ivxIVX]{1,4})[.)]|[•▪◦‣●○■□–—*-]/
 
     private static func group(_ entries: [Entry]) -> [[Entry]] {
@@ -440,7 +498,7 @@ enum Cleaner {
         // Headers, footers and page numbers stay one line per block.
         if [.header, .footer, .pageNumber].contains(entry.role) { return true }
         if entry.role == .footnote { return line.text.firstMatch(of: footnoteStart) != nil }
-        if entry.role == .table { return false }
+        if [.table, .contents, .index].contains(entry.role) { return false }
 
         let size = max(line.fontSize, 1)
         // OCR text layers vary sizes within a paragraph; a sentence running on in lowercase
@@ -454,7 +512,19 @@ enum Cleaner {
         // Glyph boxes hug the ink, so two short lines without descenders or ascenders at 1.5
         // line spacing are about 0.8 of the size apart.
         if gap > size * 0.85 || line.bounds.maxY > prior.bounds.maxY + size { return true }
-        if line.text.firstMatch(of: listMarker) != nil { return true }
+        // Numbers and dashes also begin lines inside running prose ("(5) The church's",
+        // "1) to the fall"), so they start an item only after a short line, a colon, another
+        // item, or a "2." after a finished sentence.
+        if startsWithListMarker(line.text) {
+            let priorIsShort = prior.bounds.maxX < entry.columnRight - size * 2
+            let numberAfterSentence = endsWithTerminalPunctuation(prior.text)
+                && line.text.firstMatch(of: plainNumberMarker) != nil
+            if line.text.firstMatch(of: bullet) != nil || priorIsShort || numberAfterSentence
+                || startsWithListMarker(prior.text) || prior.text.trimmingCharacters(in: .whitespaces).hasSuffix(":")
+            {
+                return true
+            }
+        }
         // A title or heading wrapped over lines stays one block, even after "Part 1:" or an initial.
         if entry.isHeadingSize { return false }
 
@@ -495,6 +565,8 @@ enum Cleaner {
         case .pageNumber: removal = .pageNumber
         case .footnote: removal = .footnote
         case .table: removal = .table
+        case .contents: removal = .contents
+        case .index: removal = .index
         case .content: break
         }
 
@@ -512,18 +584,25 @@ enum Cleaner {
                 || (allBold && !bodyIsBold && wordCount <= 15 && lines.count <= 2)
             {
                 kind = page.index == 0 && fontSize >= bodySize * 1.4 ? .title : .heading
-            } else if text.firstMatch(of: listMarker) != nil {
+            } else if startsWithListMarker(text) {
                 kind = .listItem
             } else if lines.count >= 2, bounds.minX >= first.columnLeft + bodySize * 2 {
                 kind = .quote
             }
         }
 
+        let visible = text.filter { !$0.isWhitespace }
+        if removal == nil, !visible.contains(where: { $0.isLetter || $0.isNumber }) {
+            removal = .strayMark
+        }
+
         var flag: String?
         if removal == nil {
-            let visible = text.filter { !$0.isWhitespace }
             let letters = visible.count(where: \.isLetter)
-            if !visible.isEmpty, letters * 2 < visible.count, kind != .listItem {
+            // Bible references ("Deut. 12:5; 1 Sam. 4:21") are mostly numbers but are real text.
+            if !visible.isEmpty, letters * 2 < visible.count, kind != .listItem,
+                text.firstMatch(of: verseReference) == nil
+            {
                 flag = "Mostly numbers or symbols; might be part of a figure or table."
             } else if entries.allSatisfy(\.nearEdge), kind == .paragraph, wordCount <= 12 {
                 flag = "Near the edge of the page; might be a header or footer."
@@ -537,6 +616,8 @@ enum Cleaner {
         let lastIsFull = last.line.bounds.maxX >= last.columnRight - max(last.line.fontSize, 1) * 2
         return Draft(block: block, column: first.column, lastLineIsFull: lastIsFull)
     }
+
+    nonisolated(unsafe) private static let verseReference = /\d+:\d+/
 
     /// Removes note numbers printed at full size after a sentence, as in "the margin).1 Because".
     /// Only digits right after closing punctuation that follows a letter or bracket, and before
