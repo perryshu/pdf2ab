@@ -275,26 +275,26 @@ struct ReviewView: View {
             .focusEffectDisabled()
             .focused($listFocused)
             .onKeyPress(keys: [.downArrow, .upArrow]) { press in
-                guard editing == nil, press.modifiers.isEmpty else { return .ignored }
+                // Arrow keys always carry the number pad and function flags, so only real
+                // modifier keys count.
+                guard editing == nil, press.modifiers.isDisjoint(with: [.command, .option, .control, .shift])
+                else { return .ignored }
                 moveSelection(by: press.key == .downArrow ? 1 : -1, in: reading)
                 return .handled
             }
-            .onKeyPress(keys: [.delete], phases: .down) { press in
-                guard editing == nil, press.modifiers.isEmpty || press.modifiers == .command,
-                    let block = selectedBlock(in: reading)
-                else { return .ignored }
+            // AppKit turns Delete and Escape into commands before onKeyPress sees them.
+            .onDeleteCommand {
+                guard editing == nil, let block = selectedBlock(in: reading) else { return }
                 toggleRemoved(block)
-                return .handled
             }
             .onKeyPress(.return, phases: .down) { _ in
                 guard editing == nil, let block = selectedBlock(in: reading) else { return .ignored }
                 startEditing(block)
                 return .handled
             }
-            .onKeyPress(.escape, phases: .down) { _ in
-                guard editing == nil, selection != nil else { return .ignored }
+            .onExitCommand {
+                guard editing == nil else { return }
                 selection = nil
-                return .handled
             }
     }
 
