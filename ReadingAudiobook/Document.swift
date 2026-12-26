@@ -451,9 +451,25 @@ enum LibraryError: LocalizedError {
         update(id) { $0.recheck(page: page, count: count) }
     }
 
+    /// A reading added from the same file, or with the same title, as a PDF about to be added.
+    func existingReading(for url: URL, title: String) -> Reading? {
+        let path = url.path(percentEncoded: false)
+        return readings.first { $0.originalPath == path }
+            ?? readings.first { $0.title.localizedCaseInsensitiveCompare(title) == .orderedSame }
+    }
+
+    /// "Title 2", "Title 3"… so a second copy can be told apart in the list and on the phone.
+    func unusedTitle(like title: String) -> String {
+        let taken = Set(readings.map { $0.title.lowercased() })
+        var number = 2
+        while taken.contains("\(title) \(number)".lowercased()) { number += 1 }
+        return "\(title) \(number)"
+    }
+
     /// Copies the PDF into the library, extracts and cleans it, and saves the result.
     func importPDF(
-        at url: URL, progress: @escaping @MainActor @Sendable (_ done: Int, _ total: Int) -> Void
+        at url: URL, title: String? = nil,
+        progress: @escaping @MainActor @Sendable (_ done: Int, _ total: Int) -> Void
     ) async throws -> UUID {
         let id = UUID()
         let pdf = pdfURL(for: id)
@@ -470,7 +486,7 @@ enum LibraryError: LocalizedError {
             let issues = Quality.issues(pages: pages, wordCounts: Quality.wordCounts(of: blocks))
 
             let reading = Reading(
-                id: id, title: Reading.title(fromFileName: url.deletingPathExtension().lastPathComponent),
+                id: id, title: title ?? Reading.title(fromFileName: url.deletingPathExtension().lastPathComponent),
                 pageCount: pages.count, scannedPages: pages.filter(\.usedOCR).map(\.index), blocks: blocks,
                 issues: issues, originalPath: url.path(percentEncoded: false))
             try save(reading)

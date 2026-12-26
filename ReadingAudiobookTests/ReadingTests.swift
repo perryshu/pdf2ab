@@ -156,6 +156,27 @@ private func makeReading() -> Reading {
         #expect(library.pdfToShow(for: id) == library.pdfURL(for: id))
     }
 
+    @MainActor @Test func duplicatesAreFoundByFileOrTitleAndNumbered() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "LibraryTest-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let pdf = try TestPDF.make(
+            [TestPDF.lines(["A short reading about the history of rural schools."], top: 690)], name: "library-dupe")
+
+        let library = Library(folder: folder)
+        let id = try await library.importPDF(at: pdf) { _, _ in }
+        library.rename(id, to: "Rural Schools")
+        // Found by where it came from even after a rename, and by title from anywhere else.
+        #expect(library.existingReading(for: pdf, title: "library-dupe")?.id == id)
+        let elsewhere = URL(filePath: "/elsewhere/rural.pdf")
+        #expect(library.existingReading(for: elsewhere, title: "rural schools")?.id == id)
+        #expect(library.existingReading(for: elsewhere, title: "Something Else") == nil)
+
+        #expect(library.unusedTitle(like: "Rural Schools") == "Rural Schools 2")
+        let second = try await library.importPDF(at: pdf, title: library.unusedTitle(like: "Rural Schools")) { _, _ in }
+        #expect(library.reading(second)?.title == "Rural Schools 2")
+        #expect(library.unusedTitle(like: "Rural Schools") == "Rural Schools 3")
+    }
+
     @MainActor @Test func failedImportLeavesNothingBehind() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "LibraryTest-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }

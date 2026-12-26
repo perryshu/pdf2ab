@@ -23,6 +23,15 @@ struct LibraryView: View {
     @State private var renaming: Reading?
     @State private var newTitle = ""
     @State private var trashing: Reading?
+    @State private var duplicate: Duplicate?
+
+    /// A PDF being added that matches a reading already in the list, waiting for a choice.
+    private struct Duplicate {
+        var existing: Reading
+        var answer: CheckedContinuation<DuplicateChoice, Never>
+    }
+
+    private enum DuplicateChoice { case replace, keepBoth, skip }
 
     var body: some View {
         VStack(spacing: 24) {
@@ -82,6 +91,25 @@ struct LibraryView: View {
         } message: { _ in
             Text("It will be removed from this list along with your changes to it. Your original PDF file is not affected.")
         }
+        .alert(
+            "“\(duplicate?.existing.title ?? "")” is already in your readings",
+            isPresented: Binding(
+                get: { duplicate != nil },
+                set: { if !$0 { answerDuplicate(.skip) } })
+        ) {
+            Button("Replace") { answerDuplicate(.replace) }
+            Button("Keep Both") { answerDuplicate(.keepBoth) }
+            Button("Don’t Add", role: .cancel) { answerDuplicate(.skip) }
+        } message: {
+            Text("Replace reads the PDF again and moves the old reading, with your changes to it, to the Trash. Keep Both adds this one with a number after its name.")
+        }
+    }
+
+    /// Answers the waiting question once, however the alert was closed.
+    private func answerDuplicate(_ choice: DuplicateChoice) {
+        guard let waiting = duplicate else { return }
+        duplicate = nil
+        waiting.answer.resume(returning: choice)
     }
 
     private var addArea: some View {
@@ -246,16 +274,33 @@ struct LibraryView: View {
             var lastID: UUID?
             while !queue.isEmpty, !Task.isCancelled {
                 let url = queue.removeFirst()
-                let title = Reading.title(fromFileName: url.deletingPathExtension().lastPathComponent)
+                var title = Reading.title(fromFileName: url.deletingPathExtension().lastPathComponent)
                 importNumber += 1
+                var replacing: Reading?
+                if let existing = library.existingReading(for: url, title: title) {
+                    let choice = await withCheckedContinuation { duplicate = Duplicate(existing: existing, answer: $0) }
+                    switch choice {
+                    case .replace: replacing = existing
+                    case .keepBoth: title = library.unusedTitle(like: title)
+                    case .skip: continue
+                    }
+                }
                 importingTitle = title
                 pagesDone = 0
                 pageTotal = 0
                 let accessing = url.startAccessingSecurityScopedResource()
                 do {
-                    lastID = try await library.importPDF(at: url) { done, total in
+                    lastID = try await library.importPDF(at: url, title: title) { done, total in
                         pagesDone = done
                         pageTotal = total
+                    }
+                    // Only once the new copy is safely added, so a failure keeps the old one.
+                    if let replacing {
+                        do {
+                            try library.moveToTrash(replacing.id)
+                        } catch {
+                            failures.append("“\(replacing.title)”: the new copy was added, but the old one could not be moved to the Trash. Move it yourself with the ••• button.")
+                        }
                     }
                 } catch is CancellationError {
                 } catch {
