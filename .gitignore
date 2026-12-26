@@ -2,6 +2,13 @@
 #
 # gitignore contributors: remember to update Global/Xcode.gitignore, Objective-C.gitignore & Swift.gitignore
 
+# Claude Code personal overrides
+CLAUDE.local.md
+.claude/settings.local.json
+.claude/tmp/
+.claude/cache/
+claude-debug.log
+
 ## User settings
 xcuserdata/
 
