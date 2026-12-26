@@ -336,10 +336,11 @@ struct Reading: Codable, Identifiable, Sendable {
 
     /// Pages where words the spell checker does not know are underlined, so the person can
     /// see what a warning is about.
+    /// Scanned pages too, where a misread word is the usual cause.
     var underlinedPages: Set<Int> {
         let open = issues.filter { $0.status == .open }
         if open.contains(where: { $0.kind.isWholeDocument }) { return Set(blocks.map(\.page)) }
-        return Set(open.filter { $0.kind == .damagedPages }.flatMap(\.pages))
+        return Set(open.filter { $0.kind == .damagedPages }.flatMap(\.pages)).union(scannedPages)
     }
 }
 
@@ -363,6 +364,8 @@ enum LibraryError: LocalizedError {
 /// The readings saved in Application Support, one folder each with the PDF and its JSON.
 @MainActor @Observable final class Library {
     private(set) var readings: [Reading] = []
+    /// Words the person told the app are spelled right, lowercased. Shared by all readings.
+    private(set) var dictionary: Set<String> = []
     /// Plain-English notes about saved readings that could not be opened.
     private(set) var loadProblems: [String] = []
     var saveError: String?
@@ -376,6 +379,58 @@ enum LibraryError: LocalizedError {
     init(folder: URL = Library.defaultFolder) {
         self.folder = folder
         load()
+        loadDictionary()
+    }
+
+    // MARK: - Dictionary
+
+    private struct SavedDictionary: Codable {
+        var version = 1
+        var words: [String]
+    }
+
+    private var dictionaryURL: URL { folder.appending(path: "Dictionary.json") }
+
+    /// Words worth adding from any text, such as a pasted list or a file: runs of letters and
+    /// apostrophes, two letters or longer, lowercased.
+    static func dictionaryWords(in text: String) -> [String] {
+        text.split { !($0.isLetter || $0 == "'" || $0 == "’") }
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "'’")).lowercased() }
+            .filter { $0.count >= 2 }
+    }
+
+    /// Adds words and returns how many were new.
+    @discardableResult
+    func addToDictionary(_ words: [String]) -> Int {
+        let new = Set(words.flatMap(Library.dictionaryWords(in:))).subtracting(dictionary)
+        guard !new.isEmpty else { return 0 }
+        dictionary.formUnion(new)
+        saveDictionary()
+        return new.count
+    }
+
+    func removeFromDictionary(_ words: Set<String>) {
+        dictionary.subtract(words)
+        saveDictionary()
+    }
+
+    private func saveDictionary() {
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(SavedDictionary(words: dictionary.sorted()))
+            try data.write(to: dictionaryURL, options: .atomic)
+        } catch {
+            saveError = LibraryError.cannotSave.localizedDescription
+        }
+    }
+
+    private func loadDictionary() {
+        guard let data = try? Data(contentsOf: dictionaryURL) else { return }
+        do {
+            dictionary = Set(try JSONDecoder().decode(SavedDictionary.self, from: data).words)
+        } catch {
+            loadProblems.append("Your dictionary of words could not be opened because its file is damaged.")
+        }
     }
 
     func reading(_ id: UUID) -> Reading? { readings.first { $0.id == id } }
@@ -456,7 +511,9 @@ enum LibraryError: LocalizedError {
     /// Recounts unknown words on a page after an edit, which can fix its warning.
     func recheck(_ id: UUID, page: Int) {
         guard let reading = reading(id) else { return }
-        let count = Quality.wordCounts(of: reading.blocks.filter { $0.page == page })[page] ?? Quality.PageCount()
+        let count =
+            Quality.wordCounts(of: reading.blocks.filter { $0.page == page }, known: dictionary)[page]
+            ?? Quality.PageCount()
         update(id) { $0.recheck(page: page, count: count) }
     }
 
@@ -487,12 +544,13 @@ enum LibraryError: LocalizedError {
                 at: pdf.deletingLastPathComponent(), withIntermediateDirectories: true)
             try FileManager.default.copyItem(at: url, to: pdf)
 
-            let pages = try await PDFExtractor.extract(from: pdf) { done, total in
+            let pages = try await PDFExtractor.extract(from: pdf, knownWords: dictionary) { done, total in
                 Task { @MainActor in progress(done, total) }
             }
             let blocks = await Task.detached { Cleaner.blocks(from: pages) }.value
             try Task.checkCancellation()
-            let issues = Quality.issues(pages: pages, wordCounts: Quality.wordCounts(of: blocks))
+            let issues = Quality.issues(
+                pages: pages, wordCounts: Quality.wordCounts(of: blocks, known: dictionary), known: dictionary)
 
             let reading = Reading(
                 id: id, title: title ?? Reading.title(fromFileName: url.deletingPathExtension().lastPathComponent),

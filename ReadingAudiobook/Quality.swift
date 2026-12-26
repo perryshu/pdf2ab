@@ -81,7 +81,7 @@ enum Quality {
     ///
     /// NSSpellChecker does not document thread safety, so this runs on the main actor.
     /// It takes about 0.3 s for 50 pages.
-    @MainActor static func wordCounts(of blocks: [Block]) -> [Int: PageCount] {
+    @MainActor static func wordCounts(of blocks: [Block], known: Set<String> = []) -> [Int: PageCount] {
         var counts: [Int: PageCount] = [:]
         for (page, pageBlocks) in Dictionary(grouping: blocks.filter { !$0.isRemoved }, by: \.page) {
             let text = pageBlocks.map(\.currentText).joined(separator: "\n") as NSString
@@ -90,14 +90,15 @@ enum Quality {
                 word, _, _, _ in
                 if let word, isCheckable(word) { count.words += 1 }
             }
-            count.unknown = unknownWordRanges(in: text as String).count
+            count.unknown = unknownWordRanges(in: text as String, known: known).count
             counts[page] = count
         }
         return counts
     }
 
-    /// Ranges of the lowercase words the spell checker does not know, in UTF-16 offsets.
-    @MainActor static func unknownWordRanges(in text: String) -> [NSRange] {
+    /// Ranges of the lowercase words neither the spell checker nor the person's dictionary
+    /// knows, in UTF-16 offsets.
+    @MainActor static func unknownWordRanges(in text: String, known: Set<String> = []) -> [NSRange] {
         let string = text as NSString
         let english: [NSSpellChecker.OptionKey: Any] = [
             .orthography: NSOrthography.defaultOrthography(forLanguage: "en")
@@ -108,7 +109,10 @@ enum Quality {
             inSpellDocumentWithTag: 0, orthography: nil, wordCount: nil
         )
         .map(\.range)
-        .filter { isCheckable(string.substring(with: $0)) }
+        .filter { range in
+            let word = string.substring(with: range)
+            return isCheckable(word) && !known.contains(word.lowercased())
+        }
     }
 
     static func isDamaged(_ count: PageCount) -> Bool {
@@ -123,15 +127,17 @@ enum Quality {
     /// for most short lines (page numbers, names), and single misread words score as high as
     /// good lines, so both signals are needed. On two scanned books this caught 6 garbled
     /// lines out of 1,217 with one false alarm, a line of Latin.
-    @MainActor static func isDoubtful(_ line: ExtractedLine) -> Bool {
+    @MainActor static func isDoubtful(_ line: ExtractedLine, known: Set<String> = []) -> Bool {
         guard let confidence = line.confidence, confidence < 0.5 else { return false }
         let words = line.text.split(whereSeparator: \.isWhitespace).count
         if confidence < 0.3 && words >= 3 { return true }
-        return unknownWordRanges(in: line.text).count >= 2
+        return unknownWordRanges(in: line.text, known: known).count >= 2
     }
 
     /// The issues worth telling the person about, most serious first.
-    @MainActor static func issues(pages: [ExtractedPage], wordCounts: [Int: PageCount]) -> [Issue] {
+    @MainActor static func issues(
+        pages: [ExtractedPage], wordCounts: [Int: PageCount], known: Set<String> = []
+    ) -> [Issue] {
         var issues: [Issue] = []
 
         let readable = pages.filter { !$0.lines.isEmpty }
@@ -171,7 +177,7 @@ enum Quality {
             issues.append(Issue(kind: .scanned(wholeDocument: scanned.count == pages.count), pages: scanned))
         }
         for page in pages where !reported.contains(page.index) {
-            for line in page.lines.sorted(by: { $0.bounds.midY > $1.bounds.midY }) where isDoubtful(line) {
+            for line in page.lines.sorted(by: { $0.bounds.midY > $1.bounds.midY }) where isDoubtful(line, known: known) {
                 issues.append(
                     Issue(
                         kind: .doubtfulLine(text: line.text), pages: [page.index],

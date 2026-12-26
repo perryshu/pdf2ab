@@ -177,6 +177,26 @@ private func makeReading() -> Reading {
         #expect(library.unusedTitle(like: "Rural Schools") == "Rural Schools 3")
     }
 
+    @MainActor @Test func dictionaryWordsAreSavedAndNoLongerUnknown() {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "LibraryTest-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let text = "the praecepta and consilia were kept"
+        let library = Library(folder: folder)
+        #expect(Quality.unknownWordRanges(in: text, known: library.dictionary).count == 2)
+
+        // Pasted lists and files: any separators, capitals and quotes, single letters dropped.
+        #expect(Library.dictionaryWords(in: "Praecepta, consilia;\n'evangelica' a") == ["praecepta", "consilia", "evangelica"])
+        #expect(library.addToDictionary(["Praecepta, consilia"]) == 2)
+        #expect(library.addToDictionary(["consilia"]) == 0)
+        #expect(Quality.unknownWordRanges(in: text, known: library.dictionary).isEmpty)
+
+        let reopened = Library(folder: folder)
+        #expect(reopened.dictionary == ["praecepta", "consilia"])
+        #expect(reopened.readings.isEmpty)
+        reopened.removeFromDictionary(["consilia"])
+        #expect(Library(folder: folder).dictionary == ["praecepta"])
+    }
+
     @MainActor @Test func failedImportLeavesNothingBehind() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "LibraryTest-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }

@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import PDFKit
 import Vision
 
@@ -44,13 +45,21 @@ enum PDFExtractor {
     /// Gaps wider than this many font sizes split a line into pieces.
     static let pieceGap = 1.5
 
+    /// Extra Vision reads allowed per page of the document for re-reading doubtful lines,
+    /// shared by all pages so a few bad pages can use more. Each line takes at most two.
+    static let retriesPerPage = 4
+
     /// Reads every page. `progress` is called after each page with the pages done and the total.
+    /// `knownWords` are words the person added to the dictionary, so they never make a
+    /// scanned line look doubtful.
     static func extract(
-        from url: URL, progress: @Sendable (_ done: Int, _ total: Int) -> Void = { _, _ in }
+        from url: URL, knownWords: Set<String> = [],
+        progress: @Sendable (_ done: Int, _ total: Int) -> Void = { _, _ in }
     ) async throws -> [ExtractedPage] {
         guard let document = PDFDocument(url: url) else { throw ExtractionError.unreadable }
         guard !document.isLocked else { throw ExtractionError.locked }
 
+        var retries = document.pageCount * retriesPerPage
         var pages: [ExtractedPage] = []
         for index in 0..<document.pageCount {
             try Task.checkCancellation()
@@ -62,6 +71,8 @@ enum PDFExtractor {
                     ExtractedPage(index: index, bounds: page.bounds(for: .mediaBox), lines: textLines, usedOCR: false))
             } else if let (bounds, image) = renderForOCR(page) {
                 var (ocrLines, unread) = try await readScan(image, pageSize: bounds.size)
+                ocrLines = try await rereadDoubtful(
+                    ocrLines, in: image, pageSize: bounds.size, retries: &retries, knownWords: knownWords)
                 var pageBounds = bounds
                 // Vision measures from the image corner; page space may not start at zero.
                 if page.rotation % 360 == 0 {
@@ -315,6 +326,102 @@ enum PDFExtractor {
             }
         }
         return (lines, unreadTextRegions(in: image, pageSize: pageSize, read: lines.map(\.bounds)))
+    }
+
+    nonisolated(unsafe) private static let imageContext = CIContext()
+
+    /// Reads each doubtful line again from a crop of the page: first as it is, then turned grey
+    /// with more contrast and sharpened. On two scanned books the plain crop fixed 5 of 6
+    /// garbled lines, including two lines Vision had merged into one. Enlarging the crop made
+    /// things worse, so it is not tried. A reading is kept only if it is no longer doubtful,
+    /// or has fewer unknown words, and does not lose words.
+    static func rereadDoubtful(
+        _ lines: [ExtractedLine], in image: CGImage, pageSize: CGSize, retries: inout Int, knownWords: Set<String>
+    ) async throws -> [ExtractedLine] {
+        var lines = lines
+        let page = CGRect(origin: .zero, size: pageSize)
+        let left = lines.map(\.bounds.minX).min() ?? 0
+        let right = lines.map(\.bounds.maxX).max() ?? pageSize.width
+        let scale = Double(image.width) / pageSize.width
+
+        for target in lines {
+            guard retries > 0 else { break }
+            guard await Quality.isDoubtful(target, known: knownWords) else { continue }
+            let others = lines.filter { $0 != target }
+            var best: [ExtractedLine]?
+            var bestUnknown = await Quality.unknownWordRanges(in: target.text, known: knownWords).count
+            let targetWords = target.text.split(whereSeparator: \.isWhitespace).count
+
+            for cleaned in [false, true] {
+                guard retries > 0 else { break }
+                try Task.checkCancellation()
+                retries -= 1
+                // The whole column, so cut-off words are read whole; slivers of the lines above
+                // and below are dropped below.
+                let margin = max(target.bounds.height * 0.3, 4)
+                let area = CGRect(
+                    x: left - margin, y: target.bounds.minY - margin, width: right - left + margin * 2,
+                    height: target.bounds.height + margin * 2
+                ).intersection(page)
+                let pixels = CGRect(
+                    x: area.minX * scale, y: (pageSize.height - area.maxY) * scale, width: area.width * scale,
+                    height: area.height * scale
+                ).integral
+                guard !area.isEmpty, var crop = image.cropping(to: pixels) else { break }
+                if cleaned {
+                    let filtered = CIImage(cgImage: crop)
+                        .applyingFilter(
+                            "CIColorControls", parameters: [kCIInputSaturationKey: 0, kCIInputContrastKey: 1.4])
+                        .applyingFilter("CIUnsharpMask", parameters: [kCIInputRadiusKey: 2, kCIInputIntensityKey: 0.8])
+                    guard let output = imageContext.createCGImage(filtered, from: filtered.extent) else { break }
+                    crop = output
+                }
+                let found = try await recognizeText(in: crop, pageSize: area.size)
+                    .map { line in
+                        var line = line
+                        line.bounds = line.bounds.offsetBy(dx: area.minX, dy: area.minY)
+                        return line
+                    }
+                    .filter { line in
+                        line.bounds.midY >= target.bounds.minY && line.bounds.midY <= target.bounds.maxY
+                            && !others.contains { overlapsMostly($0.bounds, line.bounds) }
+                    }
+                let words = found.reduce(0) { $0 + $1.text.split(whereSeparator: \.isWhitespace).count }
+                guard !found.isEmpty, Double(words) >= Double(targetWords) * 0.7 else { continue }
+
+                var unknown = 0
+                var stillDoubtful = false
+                for line in found {
+                    unknown += await Quality.unknownWordRanges(in: line.text, known: knownWords).count
+                    if await Quality.isDoubtful(line, known: knownWords) { stillDoubtful = true }
+                }
+                if !stillDoubtful {
+                    best = found
+                    break
+                }
+                if unknown < bestUnknown {
+                    best = found
+                    bestUnknown = unknown
+                }
+            }
+
+            if let best, let index = lines.firstIndex(of: target) {
+                let replacement = best.enumerated().map { offset, line in
+                    var line = line
+                    line.row = offset == 0 ? target.row : lines.count + offset
+                    return line
+                }
+                lines.replaceSubrange(index...index, with: replacement)
+            }
+        }
+        return lines
+    }
+
+    /// More than half of the smaller box is covered by the other.
+    private static func overlapsMostly(_ a: CGRect, _ b: CGRect) -> Bool {
+        let overlap = a.intersection(b)
+        let smaller = min(a.width * a.height, b.width * b.height)
+        return !overlap.isNull && overlap.width * overlap.height > smaller * 0.5
     }
 
     static func recognizeText(in image: CGImage, pageSize: CGSize) async throws -> [ExtractedLine] {

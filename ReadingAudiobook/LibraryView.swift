@@ -24,6 +24,7 @@ struct LibraryView: View {
     @State private var newTitle = ""
     @State private var trashing: Reading?
     @State private var duplicate: Duplicate?
+    @State private var editingDictionary = false
 
     /// A PDF being added that matches a reading already in the list, waiting for a choice.
     private struct Duplicate {
@@ -72,6 +73,7 @@ struct LibraryView: View {
         } message: {
             Text(errorMessage ?? "")
         }
+        .sheet(isPresented: $editingDictionary) { DictionaryView() }
         .alert(
             "Rename Reading",
             isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }),
@@ -166,6 +168,8 @@ struct LibraryView: View {
                 Text("Your readings")
                     .font(.title3.bold())
                 Spacer()
+                Button("Dictionary…") { editingDictionary = true }
+                    .help("Words that should not be marked as misspelled")
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(.secondary)

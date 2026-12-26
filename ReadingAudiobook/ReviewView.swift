@@ -20,6 +20,7 @@ struct ReviewView: View {
     @State private var showsIgnored = false
     @State private var renamingChapter: Reading.ChapterMark?
     @State private var chapterName = ""
+    @State private var editingDictionary = false
 
     var body: some View {
         if let reading = library.reading(readingID) {
@@ -34,6 +35,7 @@ struct ReviewView: View {
                     .frame(minWidth: 420, idealWidth: 640)
             }
             .navigationTitle(reading.title)
+            .sheet(isPresented: $editingDictionary) { DictionaryView() }
             .alert(
                 "Rename Chapter",
                 isPresented: Binding(get: { renamingChapter != nil }, set: { if !$0 { renamingChapter = nil } }),
@@ -157,7 +159,7 @@ struct ReviewView: View {
     private func row(_ block: Block, underlined: Bool, chapter: ChapterBadge?) -> some View {
         BlockRow(
             block: block, isSelected: selection == block.id, isEditing: editing == block.id, draft: $draft,
-            underlinesUnknownWords: underlined, chapter: chapter,
+            underlinesUnknownWords: underlined, knownWords: library.dictionary, chapter: chapter,
             onSelect: { select(block, movingPDF: true) },
             onSetKind: { kind in library.update(readingID) { $0.setKind(kind, block: block.id) } },
             onSetChapterStart: { starts in library.update(readingID) { $0.setChapterStart(starts, block: block.id) } },
@@ -166,6 +168,11 @@ struct ReviewView: View {
                 chapterName = chapter.mark.title
                 renamingChapter = chapter.mark
             },
+            onAddToDictionary: { words in
+                library.addToDictionary(words)
+                library.recheck(readingID, page: block.page)
+            },
+            onEditDictionary: { editingDictionary = true },
             onToggleRemoved: {
                 library.update(readingID) { $0.setRemoved(!block.isRemoved, block: block.id) }
                 library.recheck(readingID, page: block.page)
@@ -343,11 +350,14 @@ private struct BlockRow: View {
     let isEditing: Bool
     @Binding var draft: String
     let underlinesUnknownWords: Bool
+    let knownWords: Set<String>
     let chapter: ChapterBadge?
     var onSelect: () -> Void
     var onSetKind: (Block.Kind) -> Void
     var onSetChapterStart: (Bool) -> Void
     var onRenameChapter: () -> Void
+    var onAddToDictionary: ([String]) -> Void
+    var onEditDictionary: () -> Void
     var onToggleRemoved: () -> Void
     var onEdit: () -> Void
     var onRevert: () -> Void
@@ -447,6 +457,9 @@ private struct BlockRow: View {
                     if block.addedByUser {
                         Button("Delete", role: .destructive, action: onDelete)
                     }
+                    if underlinesUnknownWords && !block.isRemoved {
+                        dictionaryMenu
+                    }
                 }
                 .controlSize(.small)
             }
@@ -458,6 +471,38 @@ private struct BlockRow: View {
         )
         .contentShape(Rectangle())
         .onTapGesture { if !isEditing { onSelect() } }
+    }
+
+    /// The underlined words in this block, each once, in reading order.
+    private var unknownWords: [String] {
+        let text = block.currentText as NSString
+        var seen = Set<String>()
+        return Quality.unknownWordRanges(in: block.currentText, known: knownWords)
+            .map { text.substring(with: $0) }
+            .filter { seen.insert($0.lowercased()).inserted }
+    }
+
+    /// Underlined words that are spelled right can be added so they are no longer marked.
+    private var dictionaryMenu: some View {
+        let words = unknownWords
+        return Menu("Add to Dictionary") {
+            if words.isEmpty {
+                Text("No underlined words here")
+            } else {
+                Section("Mark as spelled right") {
+                    ForEach(words, id: \.self) { word in
+                        Button(word) { onAddToDictionary([word]) }
+                    }
+                }
+                if words.count > 1 {
+                    Button("All \(words.count) Words") { onAddToDictionary(words) }
+                }
+            }
+            Divider()
+            Button("Edit Dictionary…", action: onEditDictionary)
+        }
+        .fixedSize()
+        .help("Words underlined in red are not in the dictionary. Add ones that are spelled right.")
     }
 
     /// What kind of text this is. Changing it changes how it looks, the pauses around it,
@@ -505,7 +550,7 @@ private struct BlockRow: View {
         if text.isEmpty { return AttributedString("(empty)") }
         var attributed = AttributedString(text)
         guard underlinesUnknownWords, !block.isRemoved else { return attributed }
-        for range in Quality.unknownWordRanges(in: text) {
+        for range in Quality.unknownWordRanges(in: text, known: knownWords) {
             guard let stringRange = Range(range, in: text),
                 let attributedRange = Range(stringRange, in: attributed)
             else { continue }
