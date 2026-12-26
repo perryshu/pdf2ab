@@ -153,6 +153,33 @@ private let damaged = [
         #expect(Quality.wordChecks(in: reading.blocks, scannedPages: [1], known: ["berween"]).isEmpty)
     }
 
+    @MainActor @Test func thingsToCheckCombineProblemsAndMisreadWords() {
+        var reading = Reading(
+            title: "Scan", pageCount: 2, scannedPages: [1],
+            blocks: [
+                Block(page: 0, bounds: .zero, fontSize: 12, text: "The carth was made.", kind: .paragraph),
+                Block(page: 1, bounds: .zero, fontSize: 12, text: "In the carth and the berween.", kind: .paragraph),
+            ],
+            issues: [
+                Quality.Issue(kind: .scanned(wholeDocument: false), pages: [1]),
+                Quality.Issue(kind: .damagedPages, pages: [0]),
+            ])
+        func open(known: Set<String> = []) -> [Reading.CheckItem] {
+            reading.allCheckItems(known: known).filter { !$0.isIgnored }
+        }
+
+        // The scan note is hidden while there are words to check.
+        #expect(open().count == 3)
+        #expect(open().allSatisfy { !$0.isScanNote })
+
+        reading.setIgnored(true, check: .word("carth"))
+        #expect(open().map(\.word) == [nil, "berween"])
+
+        // With no words left to check, the scan note comes back.
+        #expect(open(known: ["berween"]).count == 2)
+        #expect(open(known: ["berween"]).first?.isScanNote == true)
+    }
+
     @MainActor @Test func suggestionsOnlyLookLikeMisreadings() {
         #expect(Quality.editDistance(Array("carth"), Array("earth")) == 1)
         #expect(Quality.editDistance(Array("ro"), Array("or")) == 1)

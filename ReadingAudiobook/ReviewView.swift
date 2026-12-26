@@ -128,12 +128,7 @@ struct ReviewView: View {
     /// The reading's problems, then words on scanned pages that may be misread. Once there
     /// are words to check, the general note that the PDF is a scan says nothing more.
     private func checkItems(_ reading: Reading) -> [Reading.CheckItem] {
-        let words = reading.checkItems(
-            for: Quality.wordChecks(
-                in: reading.blocks, scannedPages: Set(reading.scannedPages), known: library.dictionary))
-        var items = reading.checkItems
-        if words.contains(where: { !$0.isIgnored }) { items.removeAll(where: \.isScanNote) }
-        return items + words
+        reading.allCheckItems(known: library.dictionary)
     }
 
     private func blockList(_ reading: Reading) -> some View {
