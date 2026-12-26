@@ -1,0 +1,150 @@
+import Foundation
+import Testing
+
+@testable import ReadingAudiobook
+
+private func makeReading() -> Reading {
+    Reading(
+        title: "Test", pageCount: 2, scannedPages: [],
+        blocks: [
+            Block(page: 0, bounds: .zero, fontSize: 11, text: "Running head", kind: .paragraph, removal: .header),
+            Block(page: 0, bounds: .zero, fontSize: 11, text: "First paragraph.", kind: .paragraph),
+            Block(page: 1, bounds: .zero, fontSize: 11, text: "12", kind: .paragraph, flag: "Mostly numbers"),
+        ],
+        issues: [Quality.Issue(kind: .damagedPages, pages: [0, 1])])
+}
+
+@Suite struct ReadingTests {
+    @Test func removingAndRestoringFollowsTheCleanerUntilChanged() {
+        var reading = makeReading()
+        let header = reading.blocks[0].id, body = reading.blocks[1].id
+
+        reading.setRemoved(false, block: header)
+        reading.setRemoved(true, block: body)
+        #expect(reading.blocks[0].removedByUser == false)
+        #expect(reading.blocks[1].removalReason == "Removed by you")
+        #expect(reading.spokenText == "Running head\n\n12")
+
+        // Choosing what the cleaner chose clears the override.
+        reading.setRemoved(true, block: header)
+        reading.setRemoved(false, block: body)
+        #expect(reading.blocks.allSatisfy { $0.removedByUser == nil })
+    }
+
+    @Test func editsKeepTheOriginalAndCanBeUndone() {
+        var reading = makeReading()
+        let body = reading.blocks[1].id
+
+        reading.setText("First paragraph, corrected.", block: body)
+        #expect(reading.blocks[1].text == "First paragraph.")
+        #expect(reading.spokenText.contains("corrected"))
+
+        reading.setText("First paragraph.", block: body)
+        #expect(reading.blocks[1].editedText == nil)
+
+        reading.setText("Changed.", block: body)
+        reading.revertText(block: body)
+        #expect(reading.blocks[1].currentText == "First paragraph.")
+    }
+
+    @Test func addedTextCanBeDeletedButExtractedTextCannot() throws {
+        var reading = makeReading()
+        let body = reading.blocks[1].id
+
+        let maybeAdded = reading.addBlock(after: body)
+        let added = try #require(maybeAdded)
+        #expect(reading.blocks[2].id == added)
+        #expect(reading.spokenText == "First paragraph.\n\n12")
+        reading.setText("A missed line.", block: added)
+        #expect(reading.spokenText == "First paragraph.\n\nA missed line.\n\n12")
+
+        reading.deleteAddedBlock(body)
+        reading.deleteAddedBlock(added)
+        #expect(reading.blocks.count == 3)
+    }
+
+    @Test func checksCanBeIgnoredAndBroughtBack() throws {
+        var reading = makeReading()
+        #expect(reading.checkItems.count == 2)
+        let flag = try #require(reading.checkItems.last)
+        #expect(flag.message.hasPrefix("Page 2: Mostly numbers"))
+
+        reading.setIgnored(true, check: flag.id)
+        reading.setIgnored(true, check: reading.checkItems[0].id)
+        #expect(reading.checkItems.allSatisfy { $0.isIgnored })
+        #expect(reading.underlinedPages.isEmpty)
+
+        reading.setIgnored(false, check: flag.id)
+        let stillOpen = reading.checkItems.filter { !$0.isIgnored }.map { $0.blockID }
+        #expect(stillOpen == [reading.blocks[2].id])
+
+        // Removing a flagged block settles its check.
+        reading.setRemoved(true, block: reading.blocks[2].id)
+        #expect(reading.checkItems.count == 1)
+    }
+
+    @Test func fixingADamagedPageShrinksThenFixesItsIssue() {
+        var reading = makeReading()
+        #expect(reading.underlinedPages == [0, 1])
+
+        reading.recheck(page: 0, count: .init(words: 100, unknown: 20))
+        #expect(reading.issues[0].pages == [0, 1])
+        reading.recheck(page: 0, count: .init(words: 100, unknown: 2))
+        #expect(reading.issues[0].pages == [1])
+        #expect(reading.issues[0].message.hasPrefix("Page 2 has"))
+        reading.recheck(page: 1, count: .init(words: 100, unknown: 0))
+        #expect(reading.issues[0].status == .fixed)
+        #expect(reading.checkItems.count == 1)
+    }
+
+    @Test func savedFormatRoundTripsAndRejectsNewerVersions() throws {
+        var reading = makeReading()
+        reading.setText("Corrected.", block: reading.blocks[1].id)
+        let data = try JSONEncoder().encode(reading)
+        let decoded = try Reading.decode(from: data)
+        #expect(decoded.blocks == reading.blocks)
+        #expect(decoded.issues == reading.issues)
+
+        reading.formatVersion = Reading.currentFormatVersion + 1
+        #expect(throws: LibraryError.self) { try Reading.decode(from: try JSONEncoder().encode(reading)) }
+    }
+
+    @Test(arguments: [
+        ("Clowney%2C+The+Glory+of+the+Coming+Lord", "Clowney, The Glory of the Coming Lord"),
+        ("Week 3 reading", "Week 3 reading"),
+        ("C++ basics", "C++ basics"),
+    ])
+    func titlesFromWebEncodedFileNames(name: String, title: String) {
+        #expect(Reading.title(fromFileName: name) == title)
+    }
+
+    @MainActor @Test func importedReadingIsSavedAndReloaded() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "LibraryTest-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let pdf = try TestPDF.make(
+            [TestPDF.lines(["A short reading about the history of rural schools."], top: 690)], name: "library-import")
+
+        let library = Library(folder: folder)
+        var progressCalls = 0
+        let id = try await library.importPDF(at: pdf) { _, _ in progressCalls += 1 }
+        library.update(id) { $0.setText("An edited reading.", block: $0.blocks[0].id) }
+
+        let reopened = Library(folder: folder)
+        #expect(reopened.readings.map { $0.id } == [id])
+        #expect(reopened.reading(id)?.spokenText == "An edited reading.")
+        #expect(reopened.reading(id)?.title == "library-import")
+        #expect(FileManager.default.fileExists(atPath: reopened.pdfURL(for: id).path))
+    }
+
+    @MainActor @Test func failedImportLeavesNothingBehind() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "LibraryTest-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let notPDF = FileManager.default.temporaryDirectory.appending(path: "not-a-pdf-\(UUID().uuidString).pdf")
+        try Data("hello".utf8).write(to: notPDF)
+
+        let library = Library(folder: folder)
+        await #expect(throws: ExtractionError.self) { try await library.importPDF(at: notPDF) { _, _ in } }
+        #expect(library.readings.isEmpty)
+        #expect((try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty ?? true)
+    }
+}

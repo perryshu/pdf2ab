@@ -1,0 +1,330 @@
+import CoreGraphics
+import Foundation
+import Observation
+
+/// A piece of a reading in reading order: a heading, paragraph, list item and so on.
+struct Block: Codable, Hashable, Identifiable, Sendable {
+    enum Kind: String, Codable, Sendable {
+        case title, heading, paragraph, listItem, quote
+
+        var label: String {
+            switch self {
+            case .title: return "Title"
+            case .heading: return "Heading"
+            case .paragraph: return "Paragraph"
+            case .listItem: return "List item"
+            case .quote: return "Quote"
+            }
+        }
+    }
+
+    /// Why a block is left out of the audio by default. Every removal can be undone in Review.
+    enum Removal: String, Codable, Sendable {
+        case header, footer, pageNumber, footnote, table, figure
+
+        var reason: String {
+            switch self {
+            case .header: return "Repeated page header"
+            case .footer: return "Repeated page footer"
+            case .pageNumber: return "Page number"
+            case .footnote: return "Footnote"
+            case .table: return "Table"
+            case .figure: return "Figure caption"
+            }
+        }
+    }
+
+    var id = UUID()
+    /// Zero-based index of the page the block starts on.
+    var page: Int
+    /// Position on `page`, in PDF points with the origin at the bottom left.
+    var bounds: CGRect
+    var fontSize: Double
+    /// The text as extracted and cleaned. Corrections go in `editedText`.
+    var text: String
+    var kind: Kind
+    /// Set by the cleaner; the person can override it with `removedByUser`.
+    var removal: Removal?
+    /// Set when the cleaner kept a block it was unsure about, shown in Review.
+    var flag: String?
+    /// True when the page had no text layer and was read with OCR.
+    var fromOCR = false
+
+    // The person's choices in Review, kept apart from what the cleaner found so they
+    // survive if the cleanup rules change.
+
+    /// Nil follows the cleaner.
+    var removedByUser: Bool?
+    /// Nil when the text has not been corrected.
+    var editedText: String?
+    var flagDismissed = false
+    /// Text the person typed in because extraction missed it.
+    var addedByUser = false
+
+    var isRemoved: Bool { removedByUser ?? (removal != nil) }
+
+    /// The text as it will be read.
+    var currentText: String { editedText ?? text }
+
+    var removalReason: String? {
+        guard isRemoved else { return nil }
+        return removal?.reason ?? "Removed by you"
+    }
+}
+
+/// One PDF and everything decided about it in Review. Saved as JSON.
+struct Reading: Codable, Identifiable, Sendable {
+    /// Raise when the saved format changes, and keep decoding older versions.
+    static let currentFormatVersion = 1
+
+    var formatVersion = Reading.currentFormatVersion
+    var id = UUID()
+    var title: String
+    var added = Date()
+    var pageCount: Int
+    var scannedPages: [Int]
+    var blocks: [Block]
+    var issues: [Quality.Issue]
+    var removesCitations = false
+
+    var spokenText: String { Cleaner.spokenText(of: blocks, removingCitations: removesCitations) }
+
+    static func decode(from data: Data) throws -> Reading {
+        struct Version: Decodable { var formatVersion: Int }
+        let version = try JSONDecoder().decode(Version.self, from: data).formatVersion
+        guard version <= currentFormatVersion else { throw LibraryError.newerVersion }
+        return try JSONDecoder().decode(Reading.self, from: data)
+    }
+
+    /// Readings downloaded from course sites often have web-encoded names such as
+    /// "Clowney%2C+The+Glory+of+the+Coming+Lord".
+    static func title(fromFileName name: String) -> String {
+        var title = name
+        if title.contains("%"), let decoded = title.removingPercentEncoding { title = decoded }
+        if !title.contains(" "), title.contains("+") { title = title.replacingOccurrences(of: "+", with: " ") }
+        return title.trimmingCharacters(in: .whitespaces)
+    }
+
+    // MARK: - Editing
+
+    func index(of block: UUID) -> Int? { blocks.firstIndex { $0.id == block } }
+
+    mutating func setRemoved(_ removed: Bool, block id: UUID) {
+        guard let index = index(of: id) else { return }
+        blocks[index].removedByUser = removed == (blocks[index].removal != nil) ? nil : removed
+    }
+
+    mutating func setText(_ text: String, block id: UUID) {
+        guard let index = index(of: id) else { return }
+        if blocks[index].addedByUser {
+            blocks[index].text = text
+        } else {
+            blocks[index].editedText = text == blocks[index].text ? nil : text
+        }
+    }
+
+    mutating func revertText(block id: UUID) {
+        guard let index = index(of: id) else { return }
+        blocks[index].editedText = nil
+    }
+
+    /// Adds an empty block after `id` for text that extraction missed, and returns its id.
+    @discardableResult
+    mutating func addBlock(after id: UUID) -> UUID? {
+        guard let index = index(of: id) else { return nil }
+        let previous = blocks[index]
+        let block = Block(
+            page: previous.page, bounds: previous.bounds, fontSize: previous.fontSize, text: "", kind: .paragraph,
+            addedByUser: true)
+        blocks.insert(block, at: index + 1)
+        return block.id
+    }
+
+    /// Only text the person added can be deleted; anything extracted is removed instead,
+    /// so it can always be restored.
+    mutating func deleteAddedBlock(_ id: UUID) {
+        guard let index = index(of: id), blocks[index].addedByUser else { return }
+        blocks.remove(at: index)
+    }
+
+    // MARK: - Things to check
+
+    struct CheckItem: Identifiable, Hashable {
+        enum Source: Hashable {
+            case issue(UUID)
+            case flag(UUID)
+        }
+
+        var id: Source
+        var message: String
+        /// Where "Show me" goes: a block, or else the first page.
+        var blockID: UUID?
+        var page: Int?
+        var isIgnored: Bool
+    }
+
+    /// Document and page problems first, then blocks the cleaner was unsure about.
+    var checkItems: [CheckItem] {
+        let problems = issues.filter { $0.status != .fixed }.map {
+            CheckItem(
+                id: .issue($0.id), message: $0.message, blockID: nil, page: $0.pages.first,
+                isIgnored: $0.status == .ignored)
+        }
+        let flags = blocks.filter { $0.flag != nil && !$0.isRemoved }.map { block in
+            let words = block.currentText.split(separator: " ").prefix(8).joined(separator: " ")
+            return CheckItem(
+                id: .flag(block.id), message: "Page \(block.page + 1): \(block.flag ?? "") “\(words)…”",
+                blockID: block.id, page: block.page, isIgnored: block.flagDismissed)
+        }
+        return problems + flags
+    }
+
+    mutating func setIgnored(_ ignored: Bool, check: CheckItem.Source) {
+        switch check {
+        case .issue(let id):
+            guard let index = issues.firstIndex(where: { $0.id == id }) else { return }
+            issues[index].status = ignored ? .ignored : .open
+        case .flag(let id):
+            guard let index = index(of: id) else { return }
+            blocks[index].flagDismissed = ignored
+        }
+    }
+
+    /// After an edit, a page that no longer looks damaged leaves its issue; an issue with no
+    /// pages left is fixed.
+    mutating func recheck(page: Int, count: Quality.PageCount) {
+        guard !Quality.isDamaged(count) else { return }
+        for index in issues.indices
+        where issues[index].kind == .damagedPages && issues[index].status != .fixed && issues[index].pages.contains(page) {
+            issues[index].pages.removeAll { $0 == page }
+            if issues[index].pages.isEmpty { issues[index].status = .fixed }
+        }
+    }
+
+    /// Pages where words the spell checker does not know are underlined, so the person can
+    /// see what a warning is about.
+    var underlinedPages: Set<Int> {
+        let open = issues.filter { $0.status == .open }
+        if open.contains(where: { $0.kind.isWholeDocument }) { return Set(blocks.map(\.page)) }
+        return Set(open.filter { $0.kind == .damagedPages }.flatMap(\.pages))
+    }
+}
+
+enum LibraryError: LocalizedError {
+    case newerVersion
+    case cannotSave
+
+    var errorDescription: String? {
+        switch self {
+        case .newerVersion:
+            return "This reading was saved by a newer version of the app. Update the app to open it."
+        case .cannotSave:
+            return "Your changes could not be saved. Check that your Mac has free space, then try again."
+        }
+    }
+}
+
+/// The readings saved in Application Support, one folder each with the PDF and its JSON.
+@MainActor @Observable final class Library {
+    private(set) var readings: [Reading] = []
+    /// Plain-English notes about saved readings that could not be opened.
+    private(set) var loadProblems: [String] = []
+    var saveError: String?
+
+    let folder: URL
+
+    static var defaultFolder: URL {
+        URL.applicationSupportDirectory.appending(path: "ReadingAudiobook/Readings", directoryHint: .isDirectory)
+    }
+
+    init(folder: URL = Library.defaultFolder) {
+        self.folder = folder
+        load()
+    }
+
+    func reading(_ id: UUID) -> Reading? { readings.first { $0.id == id } }
+
+    func pdfURL(for id: UUID) -> URL { folder.appending(path: "\(id.uuidString)/source.pdf") }
+
+    private func jsonURL(for id: UUID) -> URL { folder.appending(path: "\(id.uuidString)/reading.json") }
+
+    /// Changes a reading and saves it straight away.
+    @discardableResult
+    func update<Result>(_ id: UUID, _ change: (inout Reading) -> Result) -> Result? {
+        guard let index = readings.firstIndex(where: { $0.id == id }) else { return nil }
+        let result = change(&readings[index])
+        do {
+            try save(readings[index])
+        } catch {
+            saveError = error.localizedDescription
+        }
+        return result
+    }
+
+    /// Recounts unknown words on a page after an edit, which can fix its warning.
+    func recheck(_ id: UUID, page: Int) {
+        guard let reading = reading(id) else { return }
+        let count = Quality.wordCounts(of: reading.blocks.filter { $0.page == page })[page] ?? Quality.PageCount()
+        update(id) { $0.recheck(page: page, count: count) }
+    }
+
+    /// Copies the PDF into the library, extracts and cleans it, and saves the result.
+    func importPDF(
+        at url: URL, progress: @escaping @MainActor @Sendable (_ done: Int, _ total: Int) -> Void
+    ) async throws -> UUID {
+        let id = UUID()
+        let pdf = pdfURL(for: id)
+        do {
+            try FileManager.default.createDirectory(
+                at: pdf.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: url, to: pdf)
+
+            let pages = try await PDFExtractor.extract(from: pdf) { done, total in
+                Task { @MainActor in progress(done, total) }
+            }
+            let blocks = await Task.detached { Cleaner.blocks(from: pages) }.value
+            try Task.checkCancellation()
+            let issues = Quality.issues(pages: pages, wordCounts: Quality.wordCounts(of: blocks))
+
+            let reading = Reading(
+                id: id, title: Reading.title(fromFileName: url.deletingPathExtension().lastPathComponent),
+                pageCount: pages.count, scannedPages: pages.filter(\.usedOCR).map(\.index), blocks: blocks,
+                issues: issues)
+            try save(reading)
+            readings.insert(reading, at: 0)
+            return id
+        } catch {
+            try? FileManager.default.removeItem(at: pdf.deletingLastPathComponent())
+            throw error
+        }
+    }
+
+    private func save(_ reading: Reading) throws {
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(reading).write(to: jsonURL(for: reading.id), options: .atomic)
+        } catch {
+            throw LibraryError.cannotSave
+        }
+    }
+
+    private func load() {
+        guard
+            let folders = try? FileManager.default.contentsOfDirectory(
+                at: folder, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+        else { return }
+        for item in folders {
+            let json = item.appending(path: "reading.json")
+            guard let data = try? Data(contentsOf: json) else { continue }
+            do {
+                readings.append(try Reading.decode(from: data))
+            } catch LibraryError.newerVersion {
+                loadProblems.append(LibraryError.newerVersion.localizedDescription)
+            } catch {
+                loadProblems.append("A saved reading could not be opened because its file is damaged.")
+            }
+        }
+        readings.sort { $0.added > $1.added }
+    }
+}

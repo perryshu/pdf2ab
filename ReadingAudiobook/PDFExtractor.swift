@@ -40,7 +40,10 @@ enum PDFExtractor {
     /// Gaps wider than this many font sizes split a line into pieces.
     static let pieceGap = 1.5
 
-    static func extract(from url: URL) async throws -> [ExtractedPage] {
+    /// Reads every page. `progress` is called after each page with the pages done and the total.
+    static func extract(
+        from url: URL, progress: @Sendable (_ done: Int, _ total: Int) -> Void = { _, _ in }
+    ) async throws -> [ExtractedPage] {
         guard let document = PDFDocument(url: url) else { throw ExtractionError.unreadable }
         guard !document.isLocked else { throw ExtractionError.locked }
 
@@ -54,9 +57,19 @@ enum PDFExtractor {
                 pages.append(
                     ExtractedPage(index: index, bounds: page.bounds(for: .mediaBox), lines: textLines, usedOCR: false))
             } else if let (bounds, image) = renderForOCR(page) {
-                let ocrLines = try await recognizeText(in: image, pageSize: bounds.size)
-                pages.append(ExtractedPage(index: index, bounds: bounds, lines: ocrLines, usedOCR: true))
+                var ocrLines = try await recognizeText(in: image, pageSize: bounds.size)
+                var pageBounds = bounds
+                // Vision measures from the image corner; page space may not start at zero.
+                if page.rotation % 360 == 0 {
+                    let box = page.bounds(for: .mediaBox)
+                    pageBounds = box
+                    for index in ocrLines.indices {
+                        ocrLines[index].bounds = ocrLines[index].bounds.offsetBy(dx: box.minX, dy: box.minY)
+                    }
+                }
+                pages.append(ExtractedPage(index: index, bounds: pageBounds, lines: ocrLines, usedOCR: true))
             }
+            progress(index + 1, document.pageCount)
         }
         guard pages.contains(where: { !$0.lines.isEmpty }) else { throw ExtractionError.noText }
         return pages

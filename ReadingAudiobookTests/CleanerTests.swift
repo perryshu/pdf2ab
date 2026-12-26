@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import ExtractCheck
+@testable import ReadingAudiobook
 
 private func blocks(_ url: URL) async throws -> [Block] {
     Cleaner.blocks(from: try await PDFExtractor.extract(from: url))

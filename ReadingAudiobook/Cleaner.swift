@@ -25,8 +25,8 @@ enum Cleaner {
 
     /// The text that will be read aloud.
     static func spokenText(of blocks: [Block], removingCitations: Bool = false) -> String {
-        blocks.filter { !$0.isRemoved }
-            .map { removingCitations ? Self.removingCitations(from: $0.text) : $0.text }
+        blocks.filter { !$0.isRemoved && !$0.currentText.isEmpty }
+            .map { removingCitations ? Self.removingCitations(from: $0.currentText) : $0.currentText }
             .joined(separator: "\n\n")
     }
 

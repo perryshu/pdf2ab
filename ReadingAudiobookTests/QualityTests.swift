@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import ExtractCheck
+@testable import ReadingAudiobook
 
 @MainActor private func issues(_ url: URL) async throws -> [Quality.Issue] {
     let pages = try await PDFExtractor.extract(from: url)
@@ -42,7 +42,7 @@ private let damaged = [
     @MainActor @Test func oneBadPageIsNamed() async throws {
         let pages = [clean, clean, damaged, clean, clean, clean, clean, clean].map { TestPDF.lines($0, top: 690) }
         let found = try await issues(try TestPDF.make(pages, name: "quality-one-page"))
-        #expect(found == [Quality.Issue(pages: [2], message: found.first?.message ?? "")])
+        #expect(found.map(\.pages) == [[2]])
         #expect(found.first?.message.hasPrefix("Page 3 has many words") == true)
     }
 

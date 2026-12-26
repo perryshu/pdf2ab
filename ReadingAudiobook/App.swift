@@ -1,0 +1,39 @@
+import SwiftUI
+
+@main
+struct ReadingAudiobookApp: App {
+    @State private var library = Library()
+
+    var body: some Scene {
+        // One window: there is only ever one thing to look at.
+        Window("Reading Audiobook", id: "main") {
+            ContentView()
+                .environment(library)
+        }
+        .defaultSize(width: 1280, height: 820)
+    }
+}
+
+struct ContentView: View {
+    @Environment(Library.self) private var library
+    @State private var openReading: UUID?
+
+    var body: some View {
+        @Bindable var library = library
+        Group {
+            if let id = openReading, library.reading(id) != nil {
+                ReviewView(readingID: id) { openReading = nil }
+            } else {
+                LibraryView { openReading = $0 }
+            }
+        }
+        .alert(
+            "Couldn’t save",
+            isPresented: Binding(get: { library.saveError != nil }, set: { if !$0 { library.saveError = nil } })
+        ) {
+            Button("OK") {}
+        } message: {
+            Text(library.saveError ?? "")
+        }
+    }
+}
