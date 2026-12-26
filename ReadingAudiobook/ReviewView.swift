@@ -5,6 +5,7 @@ import SwiftUI
 /// any block can be corrected, and problems are listed at the top to check or ignore.
 struct ReviewView: View {
     @Environment(Library.self) private var library
+    @Environment(\.undoManager) private var undoManager
     let readingID: UUID
     var onClose: () -> Void
     var onCreate: () -> Void
@@ -18,6 +19,8 @@ struct ReviewView: View {
     @State private var wordLookup: Task<Void, Never>?
     @State private var editing: UUID?
     @State private var draft = ""
+    /// The reading before "Add Text Below", so undoing the typed text also removes the paragraph.
+    @State private var addedBefore: (block: UUID, reading: Reading)?
     @State private var checksExpanded = true
     @State private var showsIgnored = false
     @State private var renamingChapter: Reading.ChapterMark?
@@ -60,14 +63,21 @@ struct ReviewView: View {
                 presenting: renamingChapter
             ) { mark in
                 TextField("Chapter name", text: $chapterName)
-                Button("Rename") { library.update(readingID) { $0.renameChapter(chapterName, block: mark.blockID) } }
+                Button("Rename") {
+                    change("Rename Chapter") {
+                        library.update(readingID) { $0.renameChapter(chapterName, block: mark.blockID) }
+                    }
+                }
                 Button("Cancel", role: .cancel) {}
             } message: { _ in
                 Text("The name shows in the audiobook player. What is read aloud does not change.")
             }
             .toolbar {
                 ToolbarItem(placement: .navigation) {
-                    Button(action: onClose) {
+                    Button {
+                        library.forgetUndo(readingID, in: undoManager)
+                        onClose()
+                    } label: {
                         Label("Library", systemImage: "chevron.left")
                     }
                     .help("Back to your readings")
@@ -109,17 +119,27 @@ struct ReviewView: View {
                 items: checkItems(reading), isExpanded: $checksExpanded, showsIgnored: $showsIgnored,
                 onShow: { show($0, in: reading) },
                 onChangeWord: { word, replacement in
-                    let pages = library.update(readingID) { $0.replaceScannedWord(word, with: replacement) } ?? []
-                    for page in pages { library.recheck(readingID, page: page) }
+                    change("Change Word") {
+                        let pages = library.update(readingID) { $0.replaceScannedWord(word, with: replacement) } ?? []
+                        for page in pages { library.recheck(readingID, page: page) }
+                    }
                 },
                 onSpelledRight: { word in
-                    library.addToDictionary([word])
-                    for page in reading.scannedPages { library.recheck(readingID, page: page) }
+                    change("Spelled Right") {
+                        library.addToDictionary([word])
+                        for page in reading.scannedPages { library.recheck(readingID, page: page) }
+                    }
                 },
-                onIgnore: { item, ignored in library.update(readingID) { $0.setIgnored(ignored, check: item.id) } },
+                onIgnore: { item, ignored in
+                    change(ignored ? "Ignore" : "Check Again") {
+                        library.update(readingID) { $0.setIgnored(ignored, check: item.id) }
+                    }
+                },
                 onIgnoreAll: { items in
-                    library.update(readingID) { reading in
-                        for item in items { reading.setIgnored(true, check: item.id) }
+                    change("Ignore All") {
+                        library.update(readingID) { reading in
+                            for item in items { reading.setIgnored(true, check: item.id) }
+                        }
                     }
                 })
             Divider()
@@ -129,7 +149,7 @@ struct ReviewView: View {
                 "Skip citations such as (Smith, 2020) and [12]",
                 isOn: Binding(
                     get: { reading.removesCitations },
-                    set: { value in library.update(readingID) { $0.removesCitations = value } }))
+                    set: { value in change("Skip Citations") { library.update(readingID) { $0.removesCitations = value } } }))
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -204,45 +224,62 @@ struct ReviewView: View {
             block: block, isSelected: selection == block.id, isEditing: editing == block.id, draft: $draft,
             underlinesUnknownWords: underlined, knownWords: library.dictionary, chapter: chapter,
             onSelect: { select(block, movingPDF: true) },
-            onSetKind: { kind in library.update(readingID) { $0.setKind(kind, block: block.id) } },
-            onSetChapterStart: { starts in library.update(readingID) { $0.setChapterStart(starts, block: block.id) } },
+            onSetKind: { kind in change("Change Type") { library.update(readingID) { $0.setKind(kind, block: block.id) } } },
+            onSetChapterStart: { starts in
+                change(starts ? "Start Chapter" : "Remove Chapter Break") {
+                    library.update(readingID) { $0.setChapterStart(starts, block: block.id) }
+                }
+            },
             onRenameChapter: {
                 guard let chapter else { return }
                 chapterName = chapter.mark.title
                 renamingChapter = chapter.mark
             },
             onAddToDictionary: { words in
-                library.addToDictionary(words)
-                library.recheck(readingID, page: block.page)
+                change("Add to Dictionary") {
+                    library.addToDictionary(words)
+                    library.recheck(readingID, page: block.page)
+                }
             },
             onShowWord: { word, occurrence in showWord(word, occurrence: occurrence, in: block) },
             onReplaceWord: { range, word in
                 let text = block.currentText as NSString
                 guard NSMaxRange(range) <= text.length else { return }
-                library.update(readingID) {
-                    $0.setText(text.replacingCharacters(in: range, with: word), block: block.id)
+                change("Change Word") {
+                    library.update(readingID) {
+                        $0.setText(text.replacingCharacters(in: range, with: word), block: block.id)
+                    }
+                    library.recheck(readingID, page: block.page)
                 }
-                library.recheck(readingID, page: block.page)
             },
             onEditDictionary: { editingDictionary = true },
             onToggleRemoved: {
-                library.update(readingID) { $0.setRemoved(!block.isRemoved, block: block.id) }
-                library.recheck(readingID, page: block.page)
+                change(block.isRemoved ? "Restore" : "Remove") {
+                    library.update(readingID) { $0.setRemoved(!block.isRemoved, block: block.id) }
+                    library.recheck(readingID, page: block.page)
+                }
             },
             onEdit: { startEditing(block) },
             onRevert: {
-                library.update(readingID) { $0.revertText(block: block.id) }
-                library.recheck(readingID, page: block.page)
+                change("Go Back to Original Text") {
+                    library.update(readingID) { $0.revertText(block: block.id) }
+                    library.recheck(readingID, page: block.page)
+                }
             },
             onAddBelow: {
+                // Recorded as a step only once text is typed in; cancelled, nothing is left to undo.
+                let before = library.reading(readingID)
                 guard let id = library.update(readingID, { $0.addBlock(after: block.id) }) ?? nil,
                     let added = library.reading(readingID)?.blocks.first(where: { $0.id == id })
                 else { return }
                 select(added, movingPDF: false)
                 startEditing(added)
+                if let before { addedBefore = (id, before) }
             },
-            onDelete: { library.update(readingID) { $0.deleteAddedBlock(block.id) } },
-            onDismissFlag: { library.update(readingID) { $0.setIgnored(true, check: .flag(block.id)) } },
+            onDelete: { change("Delete") { library.update(readingID) { $0.deleteAddedBlock(block.id) } } },
+            onDismissFlag: {
+                change("Looks Fine") { library.update(readingID) { $0.setIgnored(true, check: .flag(block.id)) } }
+            },
             onCommit: { commit(block) },
             onCancel: { cancelEditing(block) })
     }
@@ -340,6 +377,12 @@ struct ReviewView: View {
         }
     }
 
+    /// Makes a change that ⌘Z and the Edit menu can undo.
+    @discardableResult
+    private func change<Result>(_ name: String, from before: Reading? = nil, _ body: () -> Result) -> Result {
+        library.undoable(readingID, name, with: undoManager, from: before, body)
+    }
+
     private func startEditing(_ block: Block) {
         draft = block.currentText
         editing = block.id
@@ -347,17 +390,22 @@ struct ReviewView: View {
 
     private func commit(_ block: Block) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let before = addedBefore?.block == block.id ? addedBefore?.reading : nil
         editing = nil
+        addedBefore = nil
         if block.addedByUser && text.isEmpty {
             library.update(readingID) { $0.deleteAddedBlock(block.id) }
             return
         }
-        library.update(readingID) { $0.setText(text, block: block.id) }
-        library.recheck(readingID, page: block.page)
+        change(before == nil ? "Edit Text" : "Add Text", from: before) {
+            library.update(readingID) { $0.setText(text, block: block.id) }
+            library.recheck(readingID, page: block.page)
+        }
     }
 
     private func cancelEditing(_ block: Block) {
         editing = nil
+        addedBefore = nil
         if block.addedByUser && block.text.isEmpty {
             library.update(readingID) { $0.deleteAddedBlock(block.id) }
         }

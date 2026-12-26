@@ -194,10 +194,16 @@ struct BlockEditor: NSViewRepresentable {
         return CGSize(width: width, height: max(height, ceil(lineHeight * 2)))
     }
 
-    final class Coordinator: NSObject, NSTextViewDelegate {
+    @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: BlockEditor
 
+        /// Typing has its own undo, so ⌘Z while editing undoes only typing, and nothing is
+        /// left in the window's undo once the editor is gone.
+        private let typingUndo = UndoManager()
+
         init(_ parent: BlockEditor) { self.parent = parent }
+
+        func undoManager(for view: NSTextView) -> UndoManager? { typingUndo }
 
         func textDidChange(_ notification: Notification) {
             guard let view = notification.object as? NSTextView else { return }

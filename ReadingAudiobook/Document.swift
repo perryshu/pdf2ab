@@ -94,7 +94,7 @@ struct Block: Codable, Hashable, Identifiable, Sendable {
 }
 
 /// One PDF and everything decided about it in Review. Saved as JSON.
-struct Reading: Codable, Identifiable, Sendable {
+struct Reading: Codable, Equatable, Identifiable, Sendable {
     /// Raise when the saved format changes, and keep decoding older versions.
     static let currentFormatVersion = 1
 
@@ -539,6 +539,90 @@ struct ReviewPosition: Codable, Equatable {
         return result
     }
 
+    // MARK: - Undo
+
+    /// A step that can be undone or redone: the reading to go back to, and the words the
+    /// step added to the dictionary.
+    private struct UndoStep {
+        var reading: Reading
+        var words: Set<String>
+    }
+
+    /// Per reading, newest last. Kept only while the app is open.
+    @ObservationIgnored private var undoSteps: [UUID: [UndoStep]] = [:]
+    @ObservationIgnored private var redoSteps: [UUID: [UndoStep]] = [:]
+
+    /// Runs `change`, which may make several changes to the reading and the dictionary
+    /// through the library, as one step that can be undone, and registers it with
+    /// `undoManager` so the Edit menu and ⌘Z undo it. `before` is the reading to go back to
+    /// when it was already changed without a step, such as an empty paragraph added to type in.
+    @discardableResult
+    func undoable<Result>(
+        _ id: UUID, _ name: String, with undoManager: UndoManager?, from before: Reading? = nil,
+        _ change: () -> Result
+    ) -> Result {
+        let start = before ?? reading(id)
+        let known = dictionary
+        let result = change()
+        guard let start, let end = reading(id) else { return result }
+        let words = dictionary.subtracting(known)
+        guard end != start || !words.isEmpty else { return result }
+        undoSteps[id, default: []].append(UndoStep(reading: start, words: words))
+        redoSteps[id] = nil
+        if let undoManager { registerUndo(name, for: id, with: undoManager, redoing: false) }
+        return result
+    }
+
+    /// Goes back one step. Returns false when there is nothing to undo.
+    @discardableResult
+    func undo(_ id: UUID) -> Bool {
+        guard let step = undoSteps[id]?.popLast(), let reverse = restore(step, addingWords: false) else { return false }
+        redoSteps[id, default: []].append(reverse)
+        return true
+    }
+
+    /// Makes an undone step again. Returns false when there is nothing to redo.
+    @discardableResult
+    func redo(_ id: UUID) -> Bool {
+        guard let step = redoSteps[id]?.popLast(), let reverse = restore(step, addingWords: true) else { return false }
+        undoSteps[id, default: []].append(reverse)
+        return true
+    }
+
+    /// Drops a reading's steps, and the undo manager's, so ⌘Z elsewhere cannot change a
+    /// reading that is not on screen.
+    func forgetUndo(_ id: UUID, in undoManager: UndoManager?) {
+        undoSteps[id] = nil
+        redoSteps[id] = nil
+        undoManager?.removeAllActions(withTarget: self)
+    }
+
+    /// Puts a step's reading back and returns the step that reverses it.
+    private func restore(_ step: UndoStep, addingWords: Bool) -> UndoStep? {
+        guard let current = reading(step.reading.id) else { return nil }
+        update(current.id) { reading in
+            // Changed outside Review, so not part of any step.
+            let (title, fileName, signature) = (reading.title, reading.audiobookFileName, reading.audiobookSignature)
+            reading = step.reading
+            reading.title = title
+            reading.audiobookFileName = fileName
+            reading.audiobookSignature = signature
+        }
+        if !step.words.isEmpty {
+            if addingWords { addToDictionary(Array(step.words)) } else { removeFromDictionary(step.words) }
+        }
+        return UndoStep(reading: current, words: step.words)
+    }
+
+    private func registerUndo(_ name: String, for id: UUID, with undoManager: UndoManager, redoing: Bool) {
+        undoManager.registerUndo(withTarget: self) { [weak undoManager] library in
+            guard redoing ? library.redo(id) : library.undo(id), let undoManager else { return }
+            // Registered while undoing, this becomes the redo, and the other way round.
+            library.registerUndo(name, for: id, with: undoManager, redoing: !redoing)
+        }
+        undoManager.setActionName(name)
+    }
+
     func rename(_ id: UUID, to title: String) {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -557,6 +641,8 @@ struct ReviewPosition: Codable, Equatable {
         }
         readings.removeAll { $0.id == id }
         ReviewPosition.forget(id)
+        undoSteps[id] = nil
+        redoSteps[id] = nil
     }
 
     func audioFolder(for id: UUID) -> URL {
