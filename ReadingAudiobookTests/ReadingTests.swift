@@ -136,6 +136,26 @@ private func makeReading() -> Reading {
         #expect(FileManager.default.fileExists(atPath: reopened.pdfURL(for: id).path))
     }
 
+    @MainActor @Test func renamingIsSavedAndBlankNamesAreIgnored() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "LibraryTest-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let pdf = try TestPDF.make(
+            [TestPDF.lines(["A short reading about the history of rural schools."], top: 690)], name: "library-rename")
+
+        let library = Library(folder: folder)
+        let id = try await library.importPDF(at: pdf) { _, _ in }
+        library.rename(id, to: "  Rural Schools  ")
+        library.rename(id, to: "   ")
+        #expect(Library(folder: folder).reading(id)?.title == "Rural Schools")
+
+        // Show in Finder points at the original PDF while it exists, then at the app's copy.
+        #expect(library.pdfToShow(for: id).standardizedFileURL == pdf.standardizedFileURL)
+        let moved = pdf.deletingLastPathComponent().appending(path: "library-rename-moved.pdf")
+        try? FileManager.default.removeItem(at: moved)
+        try FileManager.default.moveItem(at: pdf, to: moved)
+        #expect(library.pdfToShow(for: id) == library.pdfURL(for: id))
+    }
+
     @MainActor @Test func failedImportLeavesNothingBehind() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "LibraryTest-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }

@@ -100,6 +100,9 @@ struct Reading: Codable, Identifiable, Sendable {
     var blocks: [Block]
     var issues: [Quality.Issue]
     var removesCitations = false
+    /// Where the PDF was added from, for Show in Finder. Optional so readings saved before
+    /// it still open.
+    var originalPath: String?
 
     var spokenText: String { Cleaner.spokenText(of: blocks, removingCitations: removesCitations) }
 
@@ -228,6 +231,7 @@ struct Reading: Codable, Identifiable, Sendable {
 enum LibraryError: LocalizedError {
     case newerVersion
     case cannotSave
+    case cannotTrash
 
     var errorDescription: String? {
         switch self {
@@ -235,6 +239,8 @@ enum LibraryError: LocalizedError {
             return "This reading was saved by a newer version of the app. Update the app to open it."
         case .cannotSave:
             return "Your changes could not be saved. Check that your Mac has free space, then try again."
+        case .cannotTrash:
+            return "This reading could not be moved to the Trash. Quit the app, open it again, and try once more."
         }
     }
 }
@@ -276,6 +282,33 @@ enum LibraryError: LocalizedError {
         return result
     }
 
+    func rename(_ id: UUID, to title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        update(id) { $0.title = trimmed }
+    }
+
+    /// Moves a reading's folder to the Trash rather than deleting it outright.
+    func moveToTrash(_ id: UUID) throws {
+        let item = folder.appending(path: id.uuidString, directoryHint: .isDirectory)
+        if FileManager.default.fileExists(atPath: item.path(percentEncoded: false)) {
+            do {
+                try FileManager.default.trashItem(at: item, resultingItemURL: nil)
+            } catch {
+                throw LibraryError.cannotTrash
+            }
+        }
+        readings.removeAll { $0.id == id }
+    }
+
+    /// The PDF where it was added from if it is still there, otherwise the app's own copy.
+    func pdfToShow(for id: UUID) -> URL {
+        if let path = reading(id)?.originalPath, FileManager.default.fileExists(atPath: path) {
+            return URL(filePath: path)
+        }
+        return pdfURL(for: id)
+    }
+
     /// Recounts unknown words on a page after an edit, which can fix its warning.
     func recheck(_ id: UUID, page: Int) {
         guard let reading = reading(id) else { return }
@@ -304,7 +337,7 @@ enum LibraryError: LocalizedError {
             let reading = Reading(
                 id: id, title: Reading.title(fromFileName: url.deletingPathExtension().lastPathComponent),
                 pageCount: pages.count, scannedPages: pages.filter(\.usedOCR).map(\.index), blocks: blocks,
-                issues: issues)
+                issues: issues, originalPath: url.path(percentEncoded: false))
             try save(reading)
             readings.insert(reading, at: 0)
             return id

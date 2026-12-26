@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -19,6 +20,9 @@ struct LibraryView: View {
     @State private var errorMessage: String?
     @State private var isDropTargeted = false
     @State private var searchText = ""
+    @State private var renaming: Reading?
+    @State private var newTitle = ""
+    @State private var trashing: Reading?
 
     var body: some View {
         VStack(spacing: 24) {
@@ -58,6 +62,25 @@ struct LibraryView: View {
             Button("OK") {}
         } message: {
             Text(errorMessage ?? "")
+        }
+        .alert(
+            "Rename Reading",
+            isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }),
+            presenting: renaming
+        ) { reading in
+            TextField("Title", text: $newTitle)
+            Button("Rename") { library.rename(reading.id, to: newTitle) }
+            Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog(
+            "Move “\(trashing?.title ?? "")” to the Trash?",
+            isPresented: Binding(get: { trashing != nil }, set: { if !$0 { trashing = nil } }),
+            presenting: trashing
+        ) { reading in
+            Button("Move to Trash", role: .destructive) { moveToTrash(reading) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("It will be removed from this list along with your changes to it. Your original PDF file is not affected.")
         }
     }
 
@@ -146,30 +169,70 @@ struct LibraryView: View {
 
     private var readingRows: some View {
         List(shownReadings) { reading in
-            Button {
-                onOpen(reading.id)
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "doc.text")
-                        .font(.title2)
-                        .foregroundStyle(.secondary)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(reading.title)
-                            .font(.headline)
-                        Text("\(reading.pageCount) pages · added \(reading.added.formatted(date: .abbreviated, time: .omitted))")
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .foregroundStyle(.tertiary)
+            HStack(spacing: 10) {
+                openButton(reading)
+                Menu {
+                    actions(for: reading)
+                } label: {
+                    Image(systemName: "ellipsis")
                 }
-                .padding(.vertical, 6)
-                .contentShape(Rectangle())
+                .menuStyle(.button)
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Rename, show in Finder, or move to the Trash")
+                .accessibilityLabel("More for “\(reading.title)”")
             }
-            .buttonStyle(.plain)
+            .contextMenu { actions(for: reading) }
         }
         .listStyle(.inset)
         .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    @ViewBuilder private func actions(for reading: Reading) -> some View {
+        Button("Rename…", systemImage: "pencil") {
+            newTitle = reading.title
+            renaming = reading
+        }
+        Button("Show PDF in Finder", systemImage: "folder") {
+            NSWorkspace.shared.activateFileViewerSelecting([library.pdfToShow(for: reading.id)])
+        }
+        Divider()
+        Button("Move to Trash…", systemImage: "trash", role: .destructive) { trashing = reading }
+    }
+
+    private func moveToTrash(_ reading: Reading) {
+        do {
+            try library.moveToTrash(reading.id)
+        } catch {
+            errorTitle = "Couldn’t move “\(reading.title)” to the Trash"
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func openButton(_ reading: Reading) -> some View {
+        Button {
+            onOpen(reading.id)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "doc.text")
+                    .font(.title2)
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(reading.title)
+                        .font(.headline)
+                    Text("\(reading.pageCount) pages · added \(reading.added.formatted(date: .abbreviated, time: .omitted))")
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     /// Adds PDFs one after another. PDFs dropped while others are being added join the queue.
