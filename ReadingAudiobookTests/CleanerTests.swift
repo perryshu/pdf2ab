@@ -212,6 +212,36 @@ private func spoken(_ blocks: [Block]) -> String {
         #expect(unread.first.map { $0.minY < third.y + 6 && $0.maxY > third.y } == true)
     }
 
+    /// A scan that OCR software already gave a hidden text layer is still a scan: its text
+    /// is kept, but its words may be misread like any other scan.
+    @Test func scanWithHiddenTextCountsAsScanned() async throws {
+        let runs = TestPDF.lines(
+            [
+                "This page was scanned and then read by other software.",
+                "Its words sit invisibly over the picture of the page.",
+            ], top: 690)
+        let scan = try await PDFExtractor.extract(from: try TestPDF.makeScan(runs, name: "ocr-layer", hiddenText: true))
+        #expect(scan.first?.usedOCR == false)
+        #expect(scan.first?.isScan == true)
+        #expect(scan.first?.lines.first?.text.hasPrefix("This page was scanned") == true)
+
+        // A text page with a figure on it is not a scan, even a large figure, because the text is beside it.
+        let figure = try await PDFExtractor.extract(
+            from: try TestPDF.makeScan(runs, name: "figure", hiddenText: true, imageSize: CGSize(width: 200, height: 150)))
+        #expect(figure.first?.isScan == false)
+        let besideText = TestPDF.lines(
+            [
+                "The body of this page is printed below a large figure,",
+                "so its words are beside the picture and not on top of it.",
+            ], top: 150)
+        let largeFigure = try await PDFExtractor.extract(
+            from: try TestPDF.makeScan(
+                besideText, name: "large-figure", hiddenText: true, imageSize: CGSize(width: 468, height: 520)))
+        #expect(largeFigure.first?.isScan == false)
+        let text = try await PDFExtractor.extract(from: try TestPDF.make([runs], name: "plain-text"))
+        #expect(text.first?.isScan == false)
+    }
+
     @Test func scannedPageIsReadWithOCR() async throws {
         let runs = TestPDF.lines(
             [

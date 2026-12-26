@@ -23,6 +23,11 @@ struct ExtractedPage: Sendable {
     var usedOCR: Bool
     /// Printed text on a scanned page that could not be read, in PDF points.
     var unreadRegions: [CGRect] = []
+    /// The page is a picture covering the whole page, with text from OCR software laid over it.
+    var hasPageImage = false
+
+    /// Read from a picture of the page, by Vision or by whoever made the PDF, so words may be misread.
+    var isScan: Bool { usedOCR || hasPageImage }
 }
 
 enum ExtractionError: LocalizedError {
@@ -68,7 +73,9 @@ enum PDFExtractor {
             let visible = textLines.reduce(0) { $0 + $1.text.count(where: { !$0.isWhitespace }) }
             if visible >= minimumTextCharacters {
                 pages.append(
-                    ExtractedPage(index: index, bounds: page.bounds(for: .mediaBox), lines: textLines, usedOCR: false))
+                    ExtractedPage(
+                        index: index, bounds: page.bounds(for: .mediaBox), lines: textLines, usedOCR: false,
+                        hasPageImage: PageImage.isPictureOfText(page, lines: textLines)))
             } else if let (bounds, image) = renderForOCR(page) {
                 var (ocrLines, unread) = try await readScan(image, pageSize: bounds.size)
                 ocrLines = try await rereadDoubtful(
@@ -587,5 +594,119 @@ enum PDFExtractor {
     private static func lineHeight(_ line: RecognizedTextObservation, pageSize: CGSize) -> Double {
         let top = line.topLeft.cgPoint, bottom = line.bottomLeft.cgPoint
         return Double(hypot((top.x - bottom.x) * pageSize.width, (top.y - bottom.y) * pageSize.height))
+    }
+}
+
+/// Finds scanned pages that OCR software gave a text layer: a large picture with the page's
+/// text laid over it. The picture's place comes from following the page's drawing commands.
+/// A figure on a text page fails, because the body text is beside it, not on it.
+enum PageImage {
+    /// Share of the page the picture must cover. Scans are often cropped to the printed area,
+    /// with white margins added around them: one measured 69%.
+    static let minimumCover = 0.5
+    /// Share of the text that must sit on the picture.
+    static let minimumTextOnPicture = 0.9
+
+    static func isPictureOfText(_ page: PDFPage, lines: [ExtractedLine]) -> Bool {
+        guard let cgPage = page.pageRef, !lines.isEmpty else { return false }
+        let box = cgPage.getBoxRect(.mediaBox)
+        guard box.width > 0, box.height > 0 else { return false }
+        let walker = Walker()
+        walker.scan(CGPDFContentStreamCreateWithPage(cgPage), ctm: .identity, depth: 0)
+        let pageArea = box.width * box.height
+        return walker.placements.contains { placed in
+            let cover = placed.intersection(box)
+            guard !cover.isNull, cover.width * cover.height >= pageArea * minimumCover else { return false }
+            let picture = placed.insetBy(dx: -2, dy: -2)
+            let onPicture = lines.filter { picture.contains(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY)) }
+            return Double(onPicture.count) >= Double(lines.count) * minimumTextOnPicture
+        }
+    }
+
+    /// Tracks the drawing position through q, Q and cm, and records where pictures land.
+    private final class Walker {
+        var ctm = CGAffineTransform.identity
+        var saved: [CGAffineTransform] = []
+        var placements: [CGRect] = []
+        var stream: CGPDFContentStreamRef?
+        var depth = 0
+
+        func scan(_ content: CGPDFContentStreamRef, ctm start: CGAffineTransform, depth: Int) {
+            let outer = (ctm, saved, stream, self.depth)
+            ctm = start
+            saved = []
+            stream = content
+            self.depth = depth
+            guard let table = Walker.operators else { return }
+            let scanner = CGPDFScannerCreate(content, table, Unmanaged.passUnretained(self).toOpaque())
+            CGPDFScannerScan(scanner)
+            CGPDFScannerRelease(scanner)
+            (ctm, saved, stream, self.depth) = outer
+        }
+
+        private static func walker(_ info: UnsafeMutableRawPointer?) -> Walker? {
+            info.map { Unmanaged<Walker>.fromOpaque($0).takeUnretainedValue() }
+        }
+
+        private static func number(_ scanner: CGPDFScannerRef) -> CGFloat? {
+            var value: CGPDFReal = 0
+            return CGPDFScannerPopNumber(scanner, &value) ? value : nil
+        }
+
+        nonisolated(unsafe) static let operators: CGPDFOperatorTableRef? = {
+            guard let table = CGPDFOperatorTableCreate() else { return nil }
+            CGPDFOperatorTableSetCallback(table, "q") { _, info in
+                guard let walker = walker(info) else { return }
+                walker.saved.append(walker.ctm)
+            }
+            CGPDFOperatorTableSetCallback(table, "Q") { _, info in
+                guard let walker = walker(info), let last = walker.saved.popLast() else { return }
+                walker.ctm = last
+            }
+            CGPDFOperatorTableSetCallback(table, "cm") { scanner, info in
+                guard let walker = walker(info),
+                    let f = number(scanner), let e = number(scanner), let d = number(scanner),
+                    let c = number(scanner), let b = number(scanner), let a = number(scanner)
+                else { return }
+                walker.ctm = CGAffineTransform(a: a, b: b, c: c, d: d, tx: e, ty: f).concatenating(walker.ctm)
+            }
+            CGPDFOperatorTableSetCallback(table, "Do") { scanner, info in
+                guard let walker = walker(info), let content = walker.stream else { return }
+                var name: UnsafePointer<CChar>?
+                guard CGPDFScannerPopName(scanner, &name), let name,
+                    let object = CGPDFContentStreamGetResource(content, "XObject", name)
+                else { return }
+                var xobject: CGPDFStreamRef?
+                guard CGPDFObjectGetValue(object, .stream, &xobject), let xobject,
+                    let dictionary = CGPDFStreamGetDictionary(xobject)
+                else { return }
+                var subtype: UnsafePointer<CChar>?
+                guard CGPDFDictionaryGetName(dictionary, "Subtype", &subtype), let subtype else { return }
+                switch String(cString: subtype) {
+                case "Image":
+                    // A picture fills the unit square of the current drawing position.
+                    walker.placements.append(CGRect(x: 0, y: 0, width: 1, height: 1).applying(walker.ctm))
+                case "Form" where walker.depth < 3:
+                    var matrix = CGAffineTransform.identity
+                    var array: CGPDFArrayRef?
+                    if CGPDFDictionaryGetArray(dictionary, "Matrix", &array), let array, CGPDFArrayGetCount(array) == 6 {
+                        var values = [CGFloat](repeating: 0, count: 6)
+                        for index in 0..<6 {
+                            var value: CGPDFReal = 0
+                            if CGPDFArrayGetNumber(array, index, &value) { values[index] = value }
+                        }
+                        matrix = CGAffineTransform(
+                            a: values[0], b: values[1], c: values[2], d: values[3], tx: values[4], ty: values[5])
+                    }
+                    var resources: CGPDFDictionaryRef?
+                    _ = CGPDFDictionaryGetDictionary(dictionary, "Resources", &resources)
+                    let form = CGPDFContentStreamCreateWithStream(xobject, resources ?? dictionary, content)
+                    walker.scan(form, ctm: matrix.concatenating(walker.ctm), depth: walker.depth + 1)
+                default:
+                    break
+                }
+            }
+            return table
+        }()
     }
 }

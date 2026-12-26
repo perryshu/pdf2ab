@@ -604,7 +604,7 @@ enum LibraryError: LocalizedError {
 
             let reading = Reading(
                 id: id, title: title ?? Reading.title(fromFileName: url.deletingPathExtension().lastPathComponent),
-                pageCount: pages.count, scannedPages: pages.filter(\.usedOCR).map(\.index), blocks: blocks,
+                pageCount: pages.count, scannedPages: pages.filter(\.isScan).map(\.index), blocks: blocks,
                 issues: issues, originalPath: url.path(percentEncoded: false))
             try save(reading)
             readings.insert(reading, at: 0)

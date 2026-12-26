@@ -50,10 +50,13 @@ enum TestPDF {
         return url
     }
 
-    /// A page that is only a picture of text, like a scan, with no text layer.
     /// A page that is only an image, as from a scanner. `tilt` rotates the text by that many
-    /// degrees about the page centre, like a sheet placed slightly crooked.
-    static func makeScan(_ runs: [TextRun], name: String, tilt: Double = 0) throws -> URL {
+    /// degrees about the page centre, like a sheet placed slightly crooked. With `hiddenText`
+    /// the same text is also laid invisibly over the picture, as OCR software does.
+    /// `imageSize` draws the picture smaller, at the top left, like a figure.
+    static func makeScan(
+        _ runs: [TextRun], name: String, tilt: Double = 0, hiddenText: Bool = false, imageSize: CGSize? = nil
+    ) throws -> URL {
         let scale = 3.0
         let width = Int(pageSize.width * scale)
         let height = Int(pageSize.height * scale)
@@ -78,7 +81,18 @@ enum TestPDF {
         var box = CGRect(origin: .zero, size: pageSize)
         guard let context = CGContext(url as CFURL, mediaBox: &box, nil) else { throw TestPDFError.cannotCreate }
         context.beginPDFPage(nil)
-        context.draw(image, in: box)
+        if let imageSize {
+            context.draw(image, in: CGRect(x: 72, y: pageSize.height - 72 - imageSize.height, width: imageSize.width, height: imageSize.height))
+        } else {
+            context.draw(image, in: box)
+        }
+        if hiddenText {
+            context.setTextDrawingMode(.invisible)
+            for run in runs {
+                context.textPosition = CGPoint(x: run.x, y: run.y)
+                CTLineDraw(makeLine(run.text, size: run.size, bold: run.bold), context)
+            }
+        }
         context.endPDFPage()
         context.closePDF()
         return url

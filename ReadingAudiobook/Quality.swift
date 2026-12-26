@@ -261,7 +261,7 @@ enum Quality {
         }
 
         // A gentle note: the problems above already say more about an unreadable scan.
-        let scanned = pages.filter { $0.usedOCR && !$0.lines.isEmpty }.map(\.index)
+        let scanned = pages.filter { $0.isScan && !$0.lines.isEmpty }.map(\.index)
         if !scanned.isEmpty, reported.isEmpty {
             issues.append(Issue(kind: .scanned(wholeDocument: scanned.count == pages.count), pages: scanned))
         }
