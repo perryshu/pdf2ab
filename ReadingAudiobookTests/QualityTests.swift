@@ -118,6 +118,49 @@ private let damaged = [
         #expect(reading.issues.map { $0.status } == [.fixed, .open])
     }
 
+    @MainActor @Test func misreadWordsOnScannedPagesAreListedOnceAndFixedEverywhere() {
+        var reading = Reading(
+            title: "Scan", pageCount: 2, scannedPages: [1],
+            blocks: [
+                Block(page: 0, bounds: .zero, fontSize: 12, text: "The carth was made.", kind: .paragraph),
+                Block(page: 1, bounds: .zero, fontSize: 12, text: "In the carth and the berween.", kind: .paragraph),
+                Block(page: 1, bounds: .zero, fontSize: 12, text: "All the carth's people, and mcarth.", kind: .paragraph),
+            ],
+            issues: [Quality.Issue(kind: .scanned(wholeDocument: false), pages: [1])])
+        func checks() -> [Quality.WordCheck] {
+            Quality.wordChecks(in: reading.blocks, scannedPages: Set(reading.scannedPages), known: [])
+        }
+
+        // Page 0 has a real text layer, so its words are not listed.
+        let found = checks()
+        #expect(found.map(\.word) == ["carth", "berween", "carth's", "mcarth"])
+        #expect(found.first?.page == 1)
+        #expect(found.prefix(2).map(\.suggestion) == ["earth", "between"])
+        let items = reading.checkItems(for: found)
+        #expect(items.first?.message == "Page 2: “carth” may be misread. Did you mean “earth”?")
+        #expect(reading.checkItems.first?.isScanNote == true)
+
+        // Changed on scanned pages only, with its endings, but not inside another word.
+        #expect(reading.replaceScannedWord("carth", with: "earth") == [1])
+        #expect(reading.blocks.map(\.currentText) == [
+            "The carth was made.", "In the earth and the berween.", "All the earth's people, and mcarth.",
+        ])
+        reading.setText("All the earth's people.", block: reading.blocks[2].id)
+        #expect(checks().map(\.word) == ["berween"])
+
+        reading.setIgnored(true, check: .word("berween"))
+        #expect(reading.checkItems(for: checks()).map(\.isIgnored) == [true])
+        #expect(Quality.wordChecks(in: reading.blocks, scannedPages: [1], known: ["berween"]).isEmpty)
+    }
+
+    @MainActor @Test func suggestionsOnlyLookLikeMisreadings() {
+        #expect(Quality.editDistance(Array("carth"), Array("earth")) == 1)
+        #expect(Quality.editDistance(Array("ro"), Array("or")) == 1)
+        #expect(Quality.editDistance(Array("choughr"), Array("chugger")) > 2)
+        #expect(Quality.suggestion(for: "facher") == "father")
+        #expect(Quality.suggestion(for: "choughr") == nil)
+    }
+
     @MainActor @Test func rulesUseThresholdsAndMinimums() {
         let pages = (0..<4).map { ExtractedPage(index: $0, bounds: .zero, lines: [line], usedOCR: false) }
         func count(_ words: Int, _ unknown: Int) -> Quality.PageCount { .init(words: words, unknown: unknown) }

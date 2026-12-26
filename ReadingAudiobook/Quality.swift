@@ -100,19 +100,100 @@ enum Quality {
     /// knows, in UTF-16 offsets.
     @MainActor static func unknownWordRanges(in text: String, known: Set<String> = []) -> [NSRange] {
         let string = text as NSString
+        return misspelledRanges(in: text).filter { range in
+            let word = string.substring(with: range)
+            return isCheckable(word) && !known.contains(word.lowercased())
+        }
+    }
+
+    /// Review redraws often and every redraw asks again, so answers are remembered by text.
+    @MainActor private static var misspelledCache: [String: [NSRange]] = [:]
+
+    @MainActor private static func misspelledRanges(in text: String) -> [NSRange] {
+        if let ranges = misspelledCache[text] { return ranges }
         let english: [NSSpellChecker.OptionKey: Any] = [
             .orthography: NSOrthography.defaultOrthography(forLanguage: "en")
         ]
-        return NSSpellChecker.shared.check(
-            text, range: NSRange(location: 0, length: string.length),
+        let ranges = NSSpellChecker.shared.check(
+            text, range: NSRange(location: 0, length: (text as NSString).length),
             types: NSTextCheckingResult.CheckingType.spelling.rawValue, options: english,
             inSpellDocumentWithTag: 0, orthography: nil, wordCount: nil
         )
         .map(\.range)
-        .filter { range in
-            let word = string.substring(with: range)
-            return isCheckable(word) && !known.contains(word.lowercased())
+        if misspelledCache.count > 5000 { misspelledCache.removeAll() }
+        misspelledCache[text] = ranges
+        return ranges
+    }
+
+    /// A word on a scanned page that may have been misread, listed once however often it appears.
+    struct WordCheck: Equatable {
+        /// Lowercase, as it appears in the text.
+        var word: String
+        /// Where it first appears.
+        var page: Int
+        var blockID: UUID
+        var count: Int
+        var suggestion: String?
+    }
+
+    /// Unknown words in the text that will be read from scanned pages, in reading order.
+    /// Pages with a real text layer are left out: their words are what the PDF says.
+    @MainActor static func wordChecks(in blocks: [Block], scannedPages: Set<Int>, known: Set<String>) -> [WordCheck] {
+        var checks: [WordCheck] = []
+        var index: [String: Int] = [:]
+        for block in blocks where !block.isRemoved && scannedPages.contains(block.page) {
+            let text = block.currentText as NSString
+            for range in unknownWordRanges(in: block.currentText, known: known) {
+                let word = text.substring(with: range)
+                if let at = index[word] {
+                    checks[at].count += 1
+                } else {
+                    index[word] = checks.count
+                    checks.append(
+                        WordCheck(word: word, page: block.page, blockID: block.id, count: 1, suggestion: suggestion(for: word)))
+                }
+            }
         }
+        return checks
+    }
+
+    @MainActor private static var suggestionCache: [String: String?] = [:]
+
+    /// The spell checker's first guess that looks like a misreading of the word: one or two
+    /// letters read wrong, or one letter added, dropped or swapped. Guesses further off, such
+    /// as "chugger" for "choughr", are more likely wrong than right, so none is offered.
+    @MainActor static func suggestion(for word: String) -> String? {
+        if let cached = suggestionCache[word] { return cached }
+        let guesses =
+            NSSpellChecker.shared.guesses(
+                forWordRange: NSRange(location: 0, length: (word as NSString).length), in: word, language: "en",
+                inSpellDocumentWithTag: 0) ?? []
+        let best = guesses.first { guess in
+            guard guess.allSatisfy(\.isLetter), guess.first?.isLowercase == true else { return false }
+            let distance = editDistance(Array(word), Array(guess))
+            return distance == 1 || (distance == 2 && guess.count == word.count)
+        }
+        suggestionCache[word] = best
+        return best
+    }
+
+    /// Letters to change, add, drop, or swap with the next one, to turn one word into the other.
+    static func editDistance(_ a: [Character], _ b: [Character]) -> Int {
+        guard !a.isEmpty else { return b.count }
+        guard !b.isEmpty else { return a.count }
+        var table = Array(repeating: Array(repeating: 0, count: b.count + 1), count: a.count + 1)
+        for i in 0...a.count { table[i][0] = i }
+        for j in 0...b.count { table[0][j] = j }
+        for i in 1...a.count {
+            for j in 1...b.count {
+                let cost = a[i - 1] == b[j - 1] ? 0 : 1
+                table[i][j] = min(table[i - 1][j] + 1, table[i][j - 1] + 1, table[i - 1][j - 1] + cost)
+                if i > 1, j > 1, a[i - 1] == b[j - 2], a[i - 2] == b[j - 1] {
+                    table[i][j] = min(table[i][j], table[i - 2][j - 2] + 1)
+                }
+            }
+        }
+        return table[a.count][b.count]
     }
 
     static func isDamaged(_ count: PageCount) -> Bool {

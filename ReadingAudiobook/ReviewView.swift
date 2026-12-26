@@ -88,8 +88,16 @@ struct ReviewView: View {
     private func textPane(_ reading: Reading) -> some View {
         VStack(spacing: 0) {
             ChecksPanel(
-                items: reading.checkItems, isExpanded: $checksExpanded, showsIgnored: $showsIgnored,
+                items: checkItems(reading), isExpanded: $checksExpanded, showsIgnored: $showsIgnored,
                 onShow: { show($0, in: reading) },
+                onChangeWord: { word, replacement in
+                    let pages = library.update(readingID) { $0.replaceScannedWord(word, with: replacement) } ?? []
+                    for page in pages { library.recheck(readingID, page: page) }
+                },
+                onSpelledRight: { word in
+                    library.addToDictionary([word])
+                    for page in reading.scannedPages { library.recheck(readingID, page: page) }
+                },
                 onIgnore: { item, ignored in library.update(readingID) { $0.setIgnored(ignored, check: item.id) } },
                 onIgnoreAll: { items in
                     library.update(readingID) { reading in
@@ -108,6 +116,17 @@ struct ReviewView: View {
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    /// The reading's problems, then words on scanned pages that may be misread. Once there
+    /// are words to check, the general note that the PDF is a scan says nothing more.
+    private func checkItems(_ reading: Reading) -> [Reading.CheckItem] {
+        let words = reading.checkItems(
+            for: Quality.wordChecks(
+                in: reading.blocks, scannedPages: Set(reading.scannedPages), known: library.dictionary))
+        var items = reading.checkItems
+        if words.contains(where: { !$0.isIgnored }) { items.removeAll(where: \.isScanNote) }
+        return items + words
     }
 
     private func blockList(_ reading: Reading) -> some View {
@@ -296,6 +315,8 @@ private struct ChecksPanel: View {
     @Binding var isExpanded: Bool
     @Binding var showsIgnored: Bool
     var onShow: (Reading.CheckItem) -> Void
+    var onChangeWord: (_ word: String, _ replacement: String) -> Void
+    var onSpelledRight: (String) -> Void
     var onIgnore: (Reading.CheckItem, Bool) -> Void
     var onIgnoreAll: ([Reading.CheckItem]) -> Void
 
@@ -348,15 +369,31 @@ private struct ChecksPanel: View {
     }
 
     private func itemRow(_ item: Reading.CheckItem) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
+        // A word has more buttons than fit beside its message.
+        let layout = item.word == nil
+            ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+        return layout {
             Text(item.message)
                 .foregroundStyle(item.isIgnored ? .secondary : .primary)
                 .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            Button("Show Me") { onShow(item) }
-            Button(item.isIgnored ? "Check Again" : "Ignore") { onIgnore(item, !item.isIgnored) }
+            HStack(spacing: 8) {
+                Spacer(minLength: 8)
+                if let word = item.word, !item.isIgnored {
+                    if let suggestion = item.suggestion {
+                        Button("Change to “\(suggestion)”") { onChangeWord(word, suggestion) }
+                            .help("Change every “\(word)” on the scanned pages")
+                    }
+                    Button("Spelled Right") { onSpelledRight(word) }
+                        .help("Add “\(word)” to your dictionary so it is not marked again")
+                }
+                Button("Show Me") { onShow(item) }
+                Button(item.isIgnored ? "Check Again" : "Ignore") { onIgnore(item, !item.isIgnored) }
+            }
+            .fixedSize(horizontal: item.word == nil, vertical: false)
         }
         .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.6)))
     }
 }

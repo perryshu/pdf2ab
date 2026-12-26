@@ -116,6 +116,8 @@ struct Reading: Codable, Identifiable, Sendable {
     var audiobookSignature: String?
     /// Chapters, by the id of the block that starts them, to leave out of the audiobook.
     var excludedChapters: Set<UUID>?
+    /// Possibly misread words the person chose to leave as they are in this reading.
+    var ignoredWords: Set<String>?
 
     var spokenText: String { Cleaner.spokenText(of: blocks, removingCitations: removesCitations) }
 
@@ -276,6 +278,7 @@ struct Reading: Codable, Identifiable, Sendable {
         enum Source: Hashable {
             case issue(UUID)
             case flag(UUID)
+            case word(String)
         }
 
         var id: Source
@@ -285,14 +288,21 @@ struct Reading: Codable, Identifiable, Sendable {
         var blockID: UUID?
         var page: Int?
         var isIgnored: Bool
+        /// For a possibly misread word: the word, and what it probably should be.
+        var word: String?
+        var suggestion: String?
+        /// The general note that a PDF is a scan, which the word list makes unneeded.
+        var isScanNote = false
     }
 
     /// Document and page problems first, then blocks the cleaner was unsure about.
     var checkItems: [CheckItem] {
         let problems = issues.filter { $0.status != .fixed }.map {
-            CheckItem(
+            var item = CheckItem(
                 id: .issue($0.id), message: $0.message, region: $0.regions?.first, blockID: nil, page: $0.pages.first,
                 isIgnored: $0.status == .ignored)
+            if case .scanned = $0.kind { item.isScanNote = true }
+            return item
         }
         let flags = blocks.filter { $0.flag != nil && !$0.isRemoved }.map { block in
             let words = block.currentText.split(separator: " ").prefix(8).joined(separator: " ")
@@ -303,6 +313,42 @@ struct Reading: Codable, Identifiable, Sendable {
         return problems + flags
     }
 
+    func checkItems(for words: [Quality.WordCheck]) -> [CheckItem] {
+        let ignored = ignoredWords ?? []
+        return words.map { check in
+            let times = check.count > 1 ? " (\(check.count) times)" : ""
+            let message =
+                if let suggestion = check.suggestion {
+                    "Page \(check.page + 1): “\(check.word)”\(times) may be misread. Did you mean “\(suggestion)”?"
+                } else {
+                    "Page \(check.page + 1): “\(check.word)”\(times) is not a word the Mac knows and may be misread. "
+                        + "Fix it if it is wrong, or choose Spelled Right."
+                }
+            return CheckItem(
+                id: .word(check.word), message: message, region: nil, blockID: check.blockID, page: check.page,
+                isIgnored: ignored.contains(check.word), word: check.word, suggestion: check.suggestion)
+        }
+    }
+
+    /// Changes a misread word everywhere it is read from a scanned page, as a whole word or
+    /// with an ending such as "’s". Returns the pages changed.
+    mutating func replaceScannedWord(_ word: String, with replacement: String) -> Set<Int> {
+        let pattern = "(?<![\\p{L}'’])" + NSRegularExpression.escapedPattern(for: word) + "(?!\\p{L})"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let scanned = Set(scannedPages)
+        let template = NSRegularExpression.escapedTemplate(for: replacement)
+        var pages = Set<Int>()
+        for block in blocks where !block.isRemoved && scanned.contains(block.page) {
+            let text = block.currentText
+            let changed = regex.stringByReplacingMatches(
+                in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: template)
+            guard changed != text else { continue }
+            setText(changed, block: block.id)
+            pages.insert(block.page)
+        }
+        return pages
+    }
+
     mutating func setIgnored(_ ignored: Bool, check: CheckItem.Source) {
         switch check {
         case .issue(let id):
@@ -311,6 +357,10 @@ struct Reading: Codable, Identifiable, Sendable {
         case .flag(let id):
             guard let index = index(of: id) else { return }
             blocks[index].flagDismissed = ignored
+        case .word(let word):
+            var words = ignoredWords ?? []
+            if ignored { words.insert(word) } else { words.remove(word) }
+            ignoredWords = words
         }
     }
 
