@@ -3,12 +3,14 @@ import SwiftUI
 @main
 struct ReadingAudiobookApp: App {
     @State private var library = Library()
+    @State private var preview = SpeechPreview()
 
     var body: some Scene {
         // One window: there is only ever one thing to look at.
         Window("Reading Audiobook", id: "main") {
             ContentView()
                 .environment(library)
+                .environment(preview)
         }
         .defaultSize(width: 1280, height: 820)
     }

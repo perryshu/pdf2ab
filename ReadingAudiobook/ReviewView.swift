@@ -5,6 +5,7 @@ import SwiftUI
 /// any block can be corrected, and problems are listed at the top to check or ignore.
 struct ReviewView: View {
     @Environment(Library.self) private var library
+    @Environment(SpeechPreview.self) private var preview
     @Environment(\.undoManager) private var undoManager
     let readingID: UUID
     var onClose: () -> Void
@@ -66,7 +67,10 @@ struct ReviewView: View {
             .onChange(of: pdfControls.page) { savePosition() }
             .onChange(of: pdfControls.scale) { savePosition() }
             .onChange(of: pdfControls.fitsWidth) { savePosition() }
-            .onDisappear { savePosition() }
+            .onDisappear {
+                savePosition()
+                preview.stop()
+            }
             .onChange(of: findQuery) {
                 refreshFind(reading)
                 goToMatch(0, in: reading)
@@ -314,6 +318,12 @@ struct ReviewView: View {
         .background(.bar)
     }
 
+    private func spokenText(_ block: Block) -> String? {
+        guard !block.isRemoved else { return nil }
+        let removesCitations = library.reading(readingID)?.removesCitations ?? false
+        return removesCitations ? Cleaner.removingCitations(from: block.currentText) : block.currentText
+    }
+
     private func row(
         _ block: Block, underlined: Bool, chapter: ChapterBadge?, found: [NSRange], currentFound: NSRange?
     ) -> some View {
@@ -322,6 +332,7 @@ struct ReviewView: View {
             markedWord: markedWord(in: block),
             underlinesUnknownWords: underlined, knownWords: library.dictionary, chapter: chapter,
             found: found, currentFound: currentFound,
+            spokenText: spokenText(block),
             onSelect: {
                 select(block, movingPDF: true)
                 // So the arrow keys work straight after a click. Not while a block is being
@@ -769,6 +780,8 @@ private struct BlockRow: View {
     let chapter: ChapterBadge?
     let found: [NSRange]
     let currentFound: NSRange?
+    /// What the audiobook says for this block, or nil when it is left out.
+    let spokenText: String?
     var onSelect: () -> Void
     var onSetKind: (Block.Kind) -> Void
     var onSetChapterStart: (Bool) -> Void
@@ -789,6 +802,8 @@ private struct BlockRow: View {
 
     @State private var wordEdit: WordEdit?
     @State private var wordDraft = ""
+    @Environment(SpeechPreview.self) private var preview
+    @AppStorage("voice") private var savedVoice = Speech.defaultVoice
 
     /// One word being changed on its own, from a click or right-click.
     private struct WordEdit: Identifiable {
@@ -877,6 +892,9 @@ private struct BlockRow: View {
 
             if isSelected && !isEditing {
                 HStack {
+                    if let spokenText {
+                        listenButton(spokenText)
+                    }
                     Button("Edit Text", action: onEdit)
                     if block.editedText != nil {
                         Button("Undo Edit", action: onRevert)
@@ -901,6 +919,11 @@ private struct BlockRow: View {
                     }
                 }
                 .controlSize(.small)
+                if let error = preview.error, preview.state == .idle {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                }
             }
         }
         .padding(10)
@@ -910,6 +933,30 @@ private struct BlockRow: View {
         )
         .contentShape(Rectangle())
         .onTapGesture { if !isEditing { onSelect() } }
+    }
+
+    /// Reads this block aloud in the chosen voice, or stops it.
+    private func listenButton(_ text: String) -> some View {
+        let key = "block-\(block.id)"
+        return Button {
+            if preview.isActive(key) {
+                preview.stop()
+            } else {
+                preview.play(text, voice: Speech.voice(savedVoice), key: key)
+            }
+        } label: {
+            if preview.state == .preparing(key: key) {
+                HStack(spacing: 4) {
+                    ProgressView().controlSize(.mini)
+                    Text("Stop")
+                }
+            } else if preview.state == .playing(key: key) {
+                Label("Stop", systemImage: "stop.fill")
+            } else {
+                Label("Listen", systemImage: "play.fill")
+            }
+        }
+        .help("Hear this read aloud in the audiobook’s voice")
     }
 
     /// The underlined words in this block, each once, in reading order.

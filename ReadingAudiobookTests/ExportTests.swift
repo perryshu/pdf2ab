@@ -17,6 +17,15 @@ private func temporaryFolder() -> URL {
 }
 
 @Suite struct ExportTests {
+    @Test func savedVoicesFallBackToTheDefaultWhenNoLongerOffered() {
+        #expect(Speech.voices.contains { $0.id == Speech.defaultVoice })
+        // American voices only, since the pronunciation is American.
+        #expect(Speech.voices.allSatisfy { $0.id.hasPrefix("af_") || $0.id.hasPrefix("am_") })
+        #expect(Speech.voice("am_michael") == "am_michael")
+        #expect(Speech.voice("bf_emma") == Speech.defaultVoice)
+        #expect(Speech.voice("") == Speech.defaultVoice)
+    }
+
     @Test func headingsStartChaptersWithPausesAroundThem() {
         let plan = AudiobookPlan(
             reading: reading([

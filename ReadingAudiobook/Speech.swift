@@ -6,6 +6,26 @@ import Foundation
 struct Speech: Sendable {
     static let sampleRate = KokoroAneConstants.sampleRate
     static let defaultVoice = "af_heart"
+
+    struct Voice: Identifiable, Hashable, Sendable {
+        let id: String
+        let name: String
+        let about: String
+    }
+
+    /// American voices only: the English pronunciation here is American, so British voices
+    /// would sound mixed. These are the ones Kokoro's makers rate best.
+    static let voices = [
+        Voice(id: "af_heart", name: "Heart", about: "Woman, warm. The clearest voice."),
+        Voice(id: "af_bella", name: "Bella", about: "Woman, bright."),
+        Voice(id: "am_michael", name: "Michael", about: "Man, calm."),
+        Voice(id: "am_fenrir", name: "Fenrir", about: "Man, deeper."),
+    ]
+
+    /// A saved voice choice, or the default if it is no longer offered.
+    static func voice(_ id: String) -> String {
+        voices.contains { $0.id == id } ? id : defaultVoice
+    }
     /// Part of every saved chunk's name, so audio from a different model is never reused.
     static let modelVersion = "kokoro-ane-v3"
 
@@ -21,11 +41,12 @@ struct Speech: Sendable {
         self.voice = voice
     }
 
-    /// Downloads the model on first use, then loads it from the models folder.
+    /// Downloads the model and every offered voice on first use, so a different voice can be
+    /// chosen later without the internet, then loads them from the models folder.
     func load() async throws {
         do {
             try FileManager.default.createDirectory(at: Speech.modelsFolder, withIntermediateDirectories: true)
-            try await manager.initialize(preloadVoices: [voice])
+            try await manager.initialize(preloadVoices: Set(Speech.voices.map(\.id)).union([voice]))
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -34,8 +55,9 @@ struct Speech: Sendable {
     }
 
     /// Mono Float32 samples at `Speech.sampleRate`. Long text is split by the library.
-    func samples(for text: String) async throws -> [Float] {
-        let result = try await manager.synthesizeDetailed(text: text, voice: voice)
+    /// `voice` overrides this speech's voice, so one loaded model can preview them all.
+    func samples(for text: String, voice: String? = nil) async throws -> [Float] {
+        let result = try await manager.synthesizeDetailed(text: text, voice: voice ?? self.voice)
         guard result.sampleRate == Speech.sampleRate else {
             throw SpeechError.unexpectedSampleRate(result.sampleRate)
         }

@@ -69,6 +69,8 @@ import SwiftUI
 struct ExportView: View {
     @Environment(Library.self) private var library
     @Environment(\.undoManager) private var undoManager
+    @Environment(SpeechPreview.self) private var preview
+    @AppStorage("voice") private var savedVoice = Speech.defaultVoice
     let readingID: UUID
     var onClose: () -> Void
 
@@ -85,7 +87,7 @@ struct ExportView: View {
         if let reading = library.reading(readingID) {
             let plan = AudiobookPlan(reading: reading)
             let cache = ChunkCache(
-                folder: library.audioFolder(for: readingID), voice: Speech.defaultVoice, pronunciations: "")
+                folder: library.audioFolder(for: readingID), voice: Speech.voice(savedVoice), pronunciations: "")
             let signature = plan.signature(voice: cache.voice, pronunciations: cache.pronunciations)
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
@@ -139,7 +141,10 @@ struct ExportView: View {
                     alreadySpoken = plan.texts.count { cache.contains($0) }
                 }
             }
-            .onDisappear { job.stop() }
+            .onDisappear {
+                job.stop()
+                preview.stop()
+            }
         }
     }
 
@@ -180,7 +185,7 @@ struct ExportView: View {
                 .font(.largeTitle.bold())
             if outdated {
                 Label(
-                    "You changed this reading after its audiobook was made. Create it again to include your changes.",
+                    "This reading or its voice changed after its audiobook was made. Create it again to hear the changes.",
                     systemImage: "exclamationmark.circle"
                 )
                 .foregroundStyle(.orange)
@@ -188,6 +193,7 @@ struct ExportView: View {
             Text(plan.texts.isEmpty ? "Choose at least one chapter." : listeningTime(plan))
                 .font(.title3)
             chapterList(reading: reading, plan: plan)
+            voiceList(reading)
             if alreadySpoken > 0, alreadySpoken < plan.texts.count {
                 Label(
                     "\(alreadySpoken) of \(plan.texts.count) parts were made before, so it will continue from there.",
@@ -260,6 +266,83 @@ struct ExportView: View {
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 10).fill(.quaternary.opacity(0.5)))
+    }
+
+    private func voiceList(_ reading: Reading) -> some View {
+        let chosen = Speech.voice(savedVoice)
+        let sample = sampleText(reading)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Voice")
+                .font(.headline)
+            ForEach(Speech.voices) { voice in
+                HStack(spacing: 10) {
+                    Button {
+                        savedVoice = voice.id
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: voice.id == chosen ? "largecircle.fill.circle" : "circle")
+                                .foregroundStyle(voice.id == chosen ? Color.accentColor : .secondary)
+                                .imageScale(.large)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(voice.name)
+                                Text(voice.about)
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(voice.id == chosen ? .isSelected : [])
+                    listenButton(sample, voice: voice.id, key: "voice-\(voice.id)")
+                }
+                .padding(.vertical, 2)
+            }
+            if let error = preview.error {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            }
+            Text("Listen reads the start of this reading. Click a voice to choose it.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 10).fill(.quaternary.opacity(0.5)))
+    }
+
+    private func listenButton(_ text: String, voice: String, key: String) -> some View {
+        Button {
+            if preview.isActive(key) { preview.stop() } else { preview.play(text, voice: voice, key: key) }
+        } label: {
+            if preview.state == .preparing(key: key) {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Stop")
+                }
+            } else if preview.state == .playing(key: key) {
+                Label("Stop", systemImage: "stop.fill")
+            } else {
+                Label("Listen", systemImage: "play.fill")
+            }
+        }
+        .frame(minWidth: 90)
+    }
+
+    /// The first sentences of the reading's first paragraph: enough to judge a voice.
+    private func sampleText(_ reading: Reading) -> String {
+        let spoken = reading.spokenBlocks
+        let text = (spoken.first { $0.block.kind == .paragraph } ?? spoken.first)?.text ?? reading.title
+        var sample = ""
+        text.enumerateSubstrings(in: text.startIndex..., options: .bySentences) { sentence, _, _, stop in
+            guard let sentence else { return }
+            if !sample.isEmpty && sample.count + sentence.count > 240 {
+                stop = true
+                return
+            }
+            sample += sentence
+        }
+        return sample.isEmpty ? String(text.prefix(240)) : sample
     }
 
     private func working(_ reading: Reading) -> some View {
@@ -352,6 +435,8 @@ struct ExportView: View {
         Button(title) {
             let url = library.newAudiobookURL(for: readingID, named: fileName(plan))
             choosing = false
+            // Making the audiobook loads its own copy of the voice.
+            preview.unload()
             job.start(plan, cache: cache, to: url) {
                 library.recordAudiobook(readingID, at: url, signature: signature)
             }
