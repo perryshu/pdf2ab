@@ -343,6 +343,8 @@ private func spoken(_ blocks: [Block]) -> String {
         #expect(result.contains { $0.removal == .pageNumber && $0.text == "'73" })
         #expect(kept.count == 1)
         #expect(kept.first?.text.contains("represents the condemnation of the former aeon") == true)
+        // The part on the second page can be clicked too.
+        #expect(kept.first?.continuations?.map(\.page) == [1])
     }
 
     @Test func listItemContinuesOnNextPageAndTightMarkerIsAList() async throws {

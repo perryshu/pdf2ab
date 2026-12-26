@@ -674,9 +674,12 @@ enum Cleaner {
                 continues(result[index], with: draft)
             {
                 result[index].block.text = vocabulary.join(result[index].block.text, draft.block.text)
-                // On the same page the block covers both parts, so clicking either part selects it.
-                if result[index].block.page == draft.block.page {
+                // Remember where the text went on, so clicking either part on the PDF selects it.
+                if result[index].block.page == draft.block.page && result[index].column == draft.column {
                     result[index].block.bounds = result[index].block.bounds.union(draft.block.bounds)
+                } else {
+                    result[index].block.continuations =
+                        (result[index].block.continuations ?? []) + draft.block.regions
                 }
                 result[index].lastLineIsFull = draft.lastLineIsFull
                 continue

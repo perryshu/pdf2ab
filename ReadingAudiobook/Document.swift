@@ -52,6 +52,17 @@ struct Block: Codable, Hashable, Identifiable, Sendable {
     var flag: String?
     /// True when the page had no text layer and was read with OCR.
     var fromOCR = false
+    /// Where the text goes on after a page or column break. Optional so readings saved
+    /// before it existed still load.
+    var continuations: [Region]?
+
+    struct Region: Codable, Hashable, Sendable {
+        var page: Int
+        var bounds: CGRect
+    }
+
+    /// Every place on the PDF where the block is printed.
+    var regions: [Region] { [Region(page: page, bounds: bounds)] + (continuations ?? []) }
 
     // The person's choices in Review, kept apart from what the cleaner found so they
     // survive if the cleanup rules change.

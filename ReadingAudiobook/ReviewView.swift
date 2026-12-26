@@ -159,15 +159,22 @@ struct ReviewView: View {
         pdfFocus = PDFFocus(page: block.page, rect: block.bounds, movesView: movingPDF)
     }
 
-    /// A click on the PDF selects the smallest block under it and scrolls the text there.
+    /// A click on the PDF selects the smallest block under it, including the part of a
+    /// paragraph that continues from the page before, and scrolls the text there.
     private func selectBlock(at point: CGPoint, onPage page: Int, in reading: Reading) {
-        let hits = reading.blocks.filter {
-            $0.page == page && !$0.addedByUser && $0.bounds.insetBy(dx: -4, dy: -4).contains(point)
+        let hits = reading.blocks.filter { !$0.addedByUser }.flatMap { block in
+            block.regions
+                .filter { $0.page == page && $0.bounds.insetBy(dx: -4, dy: -4).contains(point) }
+                .map { (block: block, region: $0) }
         }
-        guard let block = hits.min(by: { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height })
+        guard
+            let hit = hits.min(by: {
+                $0.region.bounds.width * $0.region.bounds.height < $1.region.bounds.width * $1.region.bounds.height
+            })
         else { return }
-        select(block, movingPDF: false)
-        scrollTarget = block.id
+        selection = hit.block.id
+        pdfFocus = PDFFocus(page: page, rect: hit.region.bounds, movesView: false)
+        scrollTarget = hit.block.id
     }
 
     private func show(_ item: Reading.CheckItem, in reading: Reading) {
