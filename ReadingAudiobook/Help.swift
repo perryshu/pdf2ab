@@ -390,13 +390,14 @@ struct SettingsHelp: View {
     var body: some View {
         HelpPage(
             topic: .settings,
-            summary: "Settings changes how big the text is, which voice reads, and how much space the app uses."
+            summary: "Settings changes how big the text is, the sound quality, which voice reads, and how much space the app uses."
         ) {
             HelpSection(title: "Opening Settings") {
                 HelpText("Click the gear button in the bottom-right corner of the window, beside **?**. You can also choose **Reading Audiobook > Settings…** in the menu bar, or press ⌘,.")
             }
             HelpSection(title: "General") {
                 HelpPoint("textformat.size", "**Text size** makes the text beside the PDF in Review bigger or smaller. The PDF has its own zoom buttons below it.")
+                HelpPoint("speaker.wave.2", "**Sound quality** sets how big audiobook files are. **Medium** sounds clear for speech and is the usual choice. **Low** makes the smallest files but sounds a little duller. After changing it, create an audiobook again to use the new quality; this takes only seconds.")
                 HelpPoint("waveform", "**Voice** chooses who reads every reading. It is the same choice as on the Create Audiobook screen, where you can listen to each voice first.")
             }
             HelpSection(title: "Storage") {

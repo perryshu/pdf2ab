@@ -23,7 +23,7 @@ import SwiftUI
     static let keepsSpeechKey = "keepsSavedSpeech"
 
     func start(
-        _ plan: AudiobookPlan, keeping: [String], cache: ChunkCache, to url: URL,
+        _ plan: AudiobookPlan, keeping: [String], cache: ChunkCache, to url: URL, quality: SoundQuality,
         onFinished: @escaping @MainActor () -> Void
     ) {
         guard !isRunning else { return }
@@ -49,7 +49,7 @@ import SwiftUI
                     return
                 }
                 stage = .saving
-                try await AudiobookMaker.write(plan, cache: cache, to: url)
+                try await AudiobookMaker.write(plan, cache: cache, to: url, quality: quality)
                 // The finished file is a fraction of the size of the saved speech, which is
                 // only needed to continue an unfinished audiobook or to remake it quickly.
                 if !(UserDefaults.standard.object(forKey: Self.keepsSpeechKey) as? Bool ?? true) {
@@ -79,6 +79,7 @@ struct ExportView: View {
     @Environment(\.undoManager) private var undoManager
     @Environment(SpeechPreview.self) private var preview
     @AppStorage("voice") private var savedVoice = Speech.defaultVoice
+    @AppStorage(SoundQuality.key) private var savedQuality = SoundQuality.standard.rawValue
     let readingID: UUID
     var onClose: () -> Void
 
@@ -97,7 +98,8 @@ struct ExportView: View {
             let cache = ChunkCache(
                 folder: library.audioFolder(for: readingID), voice: Speech.voice(savedVoice), lexicon: library.lexicon)
             let signature = plan.signature(
-                voice: cache.voice, pronunciations: Pronunciation.used(in: plan.texts.joined(separator: "\n"), from: cache.lexicon))
+                voice: cache.voice, pronunciations: Pronunciation.used(in: plan.texts.joined(separator: "\n"), from: cache.lexicon),
+                quality: SoundQuality(saved: savedQuality))
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     content(reading: reading, plan: plan, cache: cache, signature: signature)
@@ -199,7 +201,7 @@ struct ExportView: View {
                 .font(.largeTitle.bold())
             if outdated {
                 Label(
-                    "This reading or its voice changed after its audiobook was made. Create it again to hear the changes.",
+                    "This reading, its voice or the sound quality changed after its audiobook was made. Create it again to hear the changes.",
                     systemImage: "exclamationmark.circle"
                 )
                 .foregroundStyle(.orange)
@@ -486,7 +488,7 @@ struct ExportView: View {
             preview.unload()
             // Speech for chapters left out this time is kept for the next audiobook.
             let everything = library.reading(readingID).map { AudiobookPlan(reading: $0, allChapters: true).texts } ?? []
-            job.start(plan, keeping: everything, cache: cache, to: url) {
+            job.start(plan, keeping: everything, cache: cache, to: url, quality: SoundQuality(saved: savedQuality)) {
                 library.recordAudiobook(readingID, at: url, signature: signature, whole: whole)
             }
         }

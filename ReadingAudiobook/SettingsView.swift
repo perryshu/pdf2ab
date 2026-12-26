@@ -19,7 +19,7 @@ struct SettingsView: View {
             Tab("General", systemImage: "gearshape") { GeneralSettings() }
             Tab("Storage", systemImage: "internaldrive") { StorageSettings() }
         }
-        .frame(width: 560, height: 640)
+        .frame(width: 560, height: 720)
     }
 }
 
@@ -28,6 +28,7 @@ struct SettingsView: View {
 private struct GeneralSettings: View {
     @AppStorage(TextSize.key) private var textSize = 1.0
     @AppStorage("voice") private var savedVoice = Speech.defaultVoice
+    @AppStorage(SoundQuality.key) private var savedQuality = SoundQuality.standard.rawValue
 
     var body: some View {
         Form {
@@ -44,6 +45,17 @@ private struct GeneralSettings: View {
                 Text("Changes the text beside the PDF in Review. To zoom the PDF, use the buttons below it.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+            }
+            Section("Sound quality") {
+                Picker("Audiobook files", selection: $savedQuality) {
+                    ForEach(SoundQuality.allCases, id: \.self) { quality in
+                        Text("\(quality.name) · about \(quality.megabytesPerHour) MB an hour").tag(quality.rawValue)
+                    }
+                }
+                Text("Smaller files sound a little duller. Medium sounds clear for speech. Changing this makes an existing audiobook out of date; creating it again takes only seconds.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Section("Voice") {
                 Picker("Voice", selection: $savedVoice) {

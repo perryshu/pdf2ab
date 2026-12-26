@@ -1,6 +1,41 @@
 import AVFoundation
 import CoreMedia
 
+/// How the audiobook is encoded: smaller files sound a little duller.
+enum SoundQuality: String, CaseIterable, Sendable {
+    case highest, higher, medium, low
+
+    static let key = "soundQuality"
+    static let standard = SoundQuality.medium
+
+    init(saved: String) { self = SoundQuality(rawValue: saved) ?? .standard }
+
+    var name: String {
+        switch self {
+        case .highest: return "Highest"
+        case .higher: return "Higher"
+        case .medium: return "Medium"
+        case .low: return "Low"
+        }
+    }
+
+    var bitRate: Int {
+        switch self {
+        case .highest: return 64_000
+        case .higher: return 48_000
+        case .medium: return 32_000
+        case .low: return 24_000
+        }
+    }
+
+    /// Low uses HE-AAC, which rebuilds high sounds instead of storing them: much smaller, but
+    /// duller. Below 32 kbps plain AAC sounds worse than that.
+    var formatID: AudioFormatID { self == .low ? kAudioFormatMPEG4AAC_HE : kAudioFormatMPEG4AAC }
+
+    /// Megabytes for an hour of listening.
+    var megabytesPerHour: Int { bitRate * 3600 / 8 / 1_000_000 }
+}
+
 /// Streams mono Float32 PCM into a mono AAC `.m4b` with a title and chapter markers.
 ///
 /// Chapter lengths must be known up front: chapters are written as a QuickTime
@@ -11,8 +46,6 @@ final class AudiobookWriter {
         var title: String
         var sampleCount: Int
     }
-
-    static let bitRate = 64_000
 
     private let writer: AVAssetWriter
     private let audioInput: AVAssetWriterInput
@@ -26,7 +59,9 @@ final class AudiobookWriter {
     private var position = 0
     private var nextChapter = 0
 
-    init(url: URL, title: String, author: String, sampleRate: Int, chapters: [Chapter]) throws {
+    init(
+        url: URL, title: String, author: String, sampleRate: Int, chapters: [Chapter], quality: SoundQuality = .standard
+    ) throws {
         guard !chapters.isEmpty, chapters.allSatisfy({ $0.sampleCount > 0 }) else {
             throw AudiobookWriterError.noAudio
         }
@@ -53,10 +88,10 @@ final class AudiobookWriter {
         audioInput = AVAssetWriterInput(
             mediaType: .audio,
             outputSettings: [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVFormatIDKey: quality.formatID,
                 AVNumberOfChannelsKey: 1,
                 AVSampleRateKey: sampleRate,
-                AVEncoderBitRateKey: Self.bitRate,
+                AVEncoderBitRateKey: quality.bitRate,
             ],
             sourceFormatHint: audioFormat)
         audioInput.expectsMediaDataInRealTime = false

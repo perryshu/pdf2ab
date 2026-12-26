@@ -60,8 +60,10 @@ struct AudiobookPlan: Equatable, Sendable {
     }
 
     /// Changes whenever anything that would be heard changes.
-    func signature(voice: String, pronunciations: String = "") -> String {
+    func signature(voice: String, pronunciations: String = "", quality: SoundQuality = .highest) -> String {
         var text = "\(Speech.modelVersion)\n\(voice)\n\(pronunciations)\n\(title)\n"
+        // Audiobooks made before the choice existed were all made at the highest quality.
+        if quality != .highest { text += "quality \(quality.rawValue)\n" }
         for chapter in chapters {
             text += "# \(chapter.title)\n"
             for part in chapter.parts {
@@ -212,30 +214,72 @@ enum AudiobookMaker {
         return failed
     }
 
+    /// The voice speaks well below the usual level for spoken audio, so audiobooks sounded
+    /// quiet. Raises the whole book evenly to an average of about −20 dB. Never more than four
+    /// times as loud, so a very quiet piece isn't blown up.
+    static func loudnessGain(rms: Float) -> Float {
+        let target: Float = 0.1  // −20 dB
+        guard rms > 0 else { return 1 }
+        return min(max(target / rms, 1), 4)
+    }
+
+    /// Applies `gain`, then turns down the rare moments that would go past −1.5 dB. The turn
+    /// down starts 5 ms before such a moment and recovers over 50 ms, so it isn't heard as
+    /// a click the way cutting off the top of the sound would be.
+    static func limited(_ samples: [Float], gain: Float) -> [Float] {
+        let ceiling: Float = 0.84
+        let attack: Float = 1 / Float(Speech.sampleRate / 200)
+        let release: Float = 1 / Float(Speech.sampleRate / 20)
+        let raised = samples.map { $0 * gain }
+        var level = [Float](repeating: 1, count: raised.count)
+        var previous: Float = 1
+        for index in raised.indices {
+            let needed = abs(raised[index]) > ceiling ? ceiling / abs(raised[index]) : 1
+            previous = min(needed, previous + release)
+            level[index] = previous
+        }
+        var next: Float = 1
+        for index in raised.indices.reversed() {
+            next = min(level[index], next + attack)
+            level[index] = next
+        }
+        return zip(raised, level).map { $0 * $1 }
+    }
+
     /// Joins the saved speech and pauses into an `.m4b` with one chapter marker per chapter.
     /// Writes beside `url` first, so a stopped or failed write never replaces a good file.
-    @concurrent static func write(_ plan: AudiobookPlan, cache: ChunkCache, to url: URL) async throws {
+    @concurrent static func write(
+        _ plan: AudiobookPlan, cache: ChunkCache, to url: URL, quality: SoundQuality = .standard
+    ) async throws {
         var chapters: [AudiobookWriter.Chapter] = []
+        var squares: Double = 0
+        var spoken = 0
         for chapter in plan.chapters {
             var count = 0
             for part in chapter.parts {
+                try Task.checkCancellation()
                 switch part {
-                case .speech(let text): count += try cache.sampleCount(for: text)
+                case .speech(let text):
+                    let samples = try cache.samples(for: text)
+                    count += samples.count
+                    spoken += samples.count
+                    squares = samples.reduce(squares) { $0 + Double($1 * $1) }
                 case .pause(let seconds): count += AudiobookPlan.silence(seconds)
                 }
             }
             chapters.append(AudiobookWriter.Chapter(title: chapter.title, sampleCount: count))
         }
+        let gain = loudnessGain(rms: spoken > 0 ? Float((squares / Double(spoken)).squareRoot()) : 0)
 
         let partial = url.deletingLastPathComponent().appending(path: "partial-audiobook.m4b")
         let writer = try AudiobookWriter(
             url: partial, title: plan.title, author: "Reading Audiobook", sampleRate: Speech.sampleRate,
-            chapters: chapters)
+            chapters: chapters, quality: quality)
         do {
             for part in plan.chapters.flatMap(\.parts) {
                 try Task.checkCancellation()
                 switch part {
-                case .speech(let text): try await writer.append(try cache.samples(for: text))
+                case .speech(let text): try await writer.append(limited(try cache.samples(for: text), gain: gain))
                 case .pause(let seconds):
                     try await writer.append([Float](repeating: 0, count: AudiobookPlan.silence(seconds)))
                 }

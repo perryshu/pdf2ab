@@ -242,4 +242,41 @@ private func temporaryFolder() -> URL {
         #expect(everything.allSatisfy(cache.contains))
         #expect(!cache.contains("Text no longer in the reading."))
     }
+
+    @Test(arguments: SoundQuality.allCases)
+    func everySoundQualityWritesAPlayableAudiobook(quality: SoundQuality) async throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = ChunkCache(folder: folder, voice: "a")
+        let plan = AudiobookPlan(reading: reading([block("Introduction", kind: .heading), block("One.")]))
+        let tone = (0..<(Speech.sampleRate * 4)).map { Float(sin(Double($0) * 0.05) * 0.3) }
+        for text in plan.texts { try cache.save(tone, for: text) }
+
+        let url = folder.appending(path: "Out.m4b")
+        try await AudiobookMaker.write(plan, cache: cache, to: url, quality: quality)
+        let asset = AVURLAsset(url: url)
+        #expect(try await asset.load(.duration).seconds > 8)
+        let track = try #require(try await asset.loadTracks(withMediaType: .audio).first)
+        let format = try #require(try await track.load(.formatDescriptions).first)
+        // HE-AAC is stored as AAC at half the sample rate, with the high sounds rebuilt on playback.
+        let core = try #require(CMAudioFormatDescriptionGetStreamBasicDescription(format)).pointee.mSampleRate
+        #expect(core == Double(Speech.sampleRate) / (quality == .low ? 2 : 1))
+    }
+
+    @Test func quietSpeechIsRaisedButNotTooMuch() {
+        #expect(abs(AudiobookMaker.loudnessGain(rms: 0.05) - 2) < 0.01)
+        #expect(AudiobookMaker.loudnessGain(rms: 0.3) == 1)
+        #expect(AudiobookMaker.loudnessGain(rms: 0.001) == 4)
+        #expect(AudiobookMaker.loudnessGain(rms: 0) == 1)
+    }
+
+    @Test func raisedSpeechNeverGoesPastTheCeiling() {
+        var samples = (0..<4800).map { Float(sin(Double($0) * 0.05) * 0.2) }
+        samples[2400] = 0.9
+        let out = AudiobookMaker.limited(samples, gain: 3)
+        #expect(out.allSatisfy { abs($0) <= 0.84 + 0.0001 })
+        // Away from the loud moment, the gain applies in full.
+        #expect(abs(out[100] - samples[100] * 3) < 0.0001)
+        #expect(abs(out[4700] - samples[4700] * 3) < 0.0001)
+    }
 }
