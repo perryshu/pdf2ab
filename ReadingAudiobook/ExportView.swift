@@ -68,6 +68,7 @@ import SwiftUI
 
 struct ExportView: View {
     @Environment(Library.self) private var library
+    @Environment(\.undoManager) private var undoManager
     let readingID: UUID
     var onClose: () -> Void
 
@@ -111,7 +112,11 @@ struct ExportView: View {
                 presenting: renaming
             ) { mark in
                 TextField("Chapter name", text: $newName)
-                Button("Rename") { library.update(readingID) { $0.renameChapter(newName, block: mark.blockID) } }
+                Button("Rename") {
+                    library.undoable(readingID, "Rename Chapter", with: undoManager) {
+                        library.update(readingID) { $0.renameChapter(newName, block: mark.blockID) }
+                    }
+                }
                 Button("Cancel", role: .cancel) {}
             } message: { _ in
                 Text("The name shows in the audiobook player. What is read aloud does not change.")
@@ -206,7 +211,9 @@ struct ExportView: View {
                 Spacer()
                 if marks.count > 1, included.count < marks.count {
                     Button("Include All") {
-                        library.update(readingID) { $0.excludedChapters = nil }
+                        library.undoable(readingID, "Include All", with: undoManager) {
+                            library.update(readingID) { $0.excludedChapters = nil }
+                        }
                     }
                     .controlSize(.small)
                 }
@@ -217,7 +224,13 @@ struct ExportView: View {
                         Toggle(
                             isOn: Binding(
                                 get: { included.contains(mark.blockID) },
-                                set: { value in library.update(readingID) { $0.setChapter(mark.blockID, included: value) } })
+                                set: { value in
+                                    library.undoable(
+                                        readingID, value ? "Include Chapter" : "Leave Out Chapter", with: undoManager
+                                    ) {
+                                        library.update(readingID) { $0.setChapter(mark.blockID, included: value) }
+                                    }
+                                })
                         ) {
                             Text("\(index + 1). \(mark.title)")
                                 .lineLimit(1)
