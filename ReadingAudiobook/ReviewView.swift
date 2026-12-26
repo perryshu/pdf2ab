@@ -60,6 +60,17 @@ struct ReviewView: View {
                     }
                     .help(showsPDF ? "Hide the PDF" : "Show the PDF")
                 }
+                ToolbarItem {
+                    Menu {
+                        ForEach(Array(reading.chapterMarks.enumerated()), id: \.element.blockID) { index, mark in
+                            Button("\(index + 1). \(mark.title)") { jump(to: mark.blockID, in: reading) }
+                        }
+                    } label: {
+                        Label("Chapters", systemImage: "list.bullet")
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .help("Jump to a chapter")
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button(action: onCreate) {
                         Label("Create Audiobook", systemImage: "waveform")
@@ -196,6 +207,12 @@ struct ReviewView: View {
     }
 
     // MARK: - Actions
+
+    private func jump(to blockID: UUID, in reading: Reading) {
+        guard let block = reading.blocks.first(where: { $0.id == blockID }) else { return }
+        select(block, movingPDF: true)
+        scrollTarget = block.id
+    }
 
     private func select(_ block: Block, movingPDF: Bool) {
         selection = block.id
@@ -457,7 +474,7 @@ private struct BlockRow: View {
                     if block.addedByUser {
                         Button("Delete", role: .destructive, action: onDelete)
                     }
-                    if underlinesUnknownWords && !block.isRemoved {
+                    if underlinesUnknownWords && !block.isRemoved && !unknownWords.isEmpty {
                         dictionaryMenu
                     }
                 }
@@ -486,17 +503,13 @@ private struct BlockRow: View {
     private var dictionaryMenu: some View {
         let words = unknownWords
         return Menu("Add to Dictionary") {
-            if words.isEmpty {
-                Text("No underlined words here")
-            } else {
-                Section("Mark as spelled right") {
-                    ForEach(words, id: \.self) { word in
-                        Button(word) { onAddToDictionary([word]) }
-                    }
+            Section("Mark as spelled right") {
+                ForEach(words, id: \.self) { word in
+                    Button(word) { onAddToDictionary([word]) }
                 }
-                if words.count > 1 {
-                    Button("All \(words.count) Words") { onAddToDictionary(words) }
-                }
+            }
+            if words.count > 1 {
+                Button("All \(words.count) Words") { onAddToDictionary(words) }
             }
             Divider()
             Button("Edit Dictionary…", action: onEditDictionary)
