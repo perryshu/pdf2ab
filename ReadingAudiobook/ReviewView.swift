@@ -289,6 +289,8 @@ private struct BlockRow: View {
     var onCommit: () -> Void
     var onCancel: () -> Void
 
+    @FocusState private var editorFocused: Bool
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -320,18 +322,22 @@ private struct BlockRow: View {
             }
 
             if isEditing {
-                TextEditor(text: $draft)
+                // Grows with the text so a whole paragraph is visible while editing.
+                TextField("Type the text to read aloud", text: $draft, axis: .vertical)
+                    .textFieldStyle(.plain)
                     .font(font)
-                    .frame(minHeight: 90, maxHeight: 320)
-                    .padding(4)
+                    .lineLimit(2...30)
+                    .focused($editorFocused)
+                    .onSubmit(onCommit)
+                    .padding(6)
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor))
+                    .onAppear { editorFocused = true }
                 HStack {
                     Button("Cancel", action: onCancel)
                         .keyboardShortcut(.cancelAction)
                     Button("Done", action: onCommit)
-                        .keyboardShortcut(.return, modifiers: .command)
                         .buttonStyle(.borderedProminent)
-                    Text("⌘↩ to finish")
+                    Text("Return to finish")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -418,9 +424,12 @@ private struct PDFPane: NSViewRepresentable {
     let focus: PDFFocus?
     var onClick: (_ page: Int, _ point: CGPoint) -> Void
 
-    final class Coordinator {
+    final class Coordinator: NSObject, PDFViewDelegate {
         var lastFocus: PDFFocus?
         var highlight: PDFAnnotation?
+
+        // Links in readings would open a web browser; documents stay on the Mac.
+        func pdfViewWillClick(onLink sender: PDFView, with url: URL) {}
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -428,6 +437,7 @@ private struct PDFPane: NSViewRepresentable {
     func makeNSView(context: Context) -> ClickablePDFView {
         let view = ClickablePDFView()
         view.document = PDFDocument(url: url)
+        view.delegate = context.coordinator
         view.autoScales = true
         view.displayMode = .singlePageContinuous
         view.displaysPageBreaks = true
