@@ -209,3 +209,24 @@ private func makeReading() -> Reading {
         #expect((try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty ?? true)
     }
 }
+
+@Suite struct ReviewPositionTests {
+    @Test func positionIsKeptPerReadingUntilForgotten() throws {
+        let suite = "ReviewPositionTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = UUID(), second = UUID()
+
+        #expect(ReviewPosition.load(for: first, from: defaults) == nil)
+        let zoomed = ReviewPosition(blockID: UUID(), pdfPage: 3, pdfScale: 1.5)
+        let fitted = ReviewPosition(blockID: nil, pdfPage: 0)
+        zoomed.save(for: first, to: defaults)
+        fitted.save(for: second, to: defaults)
+        #expect(ReviewPosition.load(for: first, from: defaults) == zoomed)
+        #expect(ReviewPosition.load(for: second, from: defaults) == fitted)
+
+        ReviewPosition.forget(first, in: defaults)
+        #expect(ReviewPosition.load(for: first, from: defaults) == nil)
+        #expect(ReviewPosition.load(for: second, from: defaults) == fitted)
+    }
+}
