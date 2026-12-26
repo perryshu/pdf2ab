@@ -17,6 +17,8 @@ struct ReviewView: View {
     @State private var pdfFocus: PDFFocus?
     @State private var pdfControls = PDFControls()
     @State private var wordLookup: Task<Void, Never>?
+    /// The word last clicked on the PDF, found in its block's text.
+    @State private var clickedWord: (block: UUID, word: String, range: NSRange)?
     @State private var editing: UUID?
     @State private var draft = ""
     /// The reading before "Add Text Below", so undoing the typed text also removes the paragraph.
@@ -222,6 +224,7 @@ struct ReviewView: View {
     private func row(_ block: Block, underlined: Bool, chapter: ChapterBadge?) -> some View {
         BlockRow(
             block: block, isSelected: selection == block.id, isEditing: editing == block.id, draft: $draft,
+            markedWord: markedWord(in: block),
             underlinesUnknownWords: underlined, knownWords: library.dictionary, chapter: chapter,
             onSelect: { select(block, movingPDF: true) },
             onSetKind: { kind in change("Change Type") { library.update(readingID) { $0.setKind(kind, block: block.id) } } },
@@ -322,6 +325,8 @@ struct ReviewView: View {
 
     private func select(_ block: Block, movingPDF: Bool) {
         selection = block.id
+        clickedWord = nil
+        wordLookup?.cancel()
         // Added text has no place on the PDF; it borrows the position of the block above it
         // only to sort, so outlining that would point at the wrong text.
         pdfFocus = PDFFocus(page: block.page, rect: block.addedByUser ? nil : block.bounds, movesView: movingPDF)
@@ -343,11 +348,42 @@ struct ReviewView: View {
         selection = hit.block.id
         pdfFocus = PDFFocus(page: page, rect: hit.region.bounds, movesView: false)
         scrollTarget = hit.block.id
+        clickedWord = nil
+        findClickedWord(at: point, in: hit.block, region: hit.region, scanned: reading.scannedPages.contains(page))
+    }
+
+    /// Outlines the clicked word on the PDF and marks it in the block's text. Finding it on a
+    /// scanned page reads the area again, so it happens in the background after the block is
+    /// selected, and a newer click replaces an older one.
+    private func findClickedWord(at point: CGPoint, in block: Block, region: Block.Region, scanned: Bool) {
+        wordLookup?.cancel()
+        guard let index = block.regions.firstIndex(of: region) else { return }
+        let regions = Array(block.regions[...index])
+        let url = library.pdfURL(for: readingID)
+        wordLookup = Task {
+            let found = await PDFExtractor.word(at: point, in: regions, scanned: scanned, of: url)
+            guard let found, !Task.isCancelled, selection == block.id else { return }
+            pdfFocus = PDFFocus(page: region.page, rect: found.bounds, movesView: false)
+            let text = library.reading(readingID)?.blocks.first { $0.id == block.id }?.currentText ?? block.currentText
+            if let range = PDFExtractor.range(ofWord: found.word, occurrence: found.occurrence, in: text) {
+                clickedWord = (block.id, (text as NSString).substring(with: range), range)
+            }
+        }
+    }
+
+    /// The clicked word's place in a block, unless the text has changed under it since.
+    private func markedWord(in block: Block) -> NSRange? {
+        guard let clickedWord, clickedWord.block == block.id else { return nil }
+        let text = block.currentText as NSString
+        guard NSMaxRange(clickedWord.range) <= text.length, text.substring(with: clickedWord.range) == clickedWord.word
+        else { return nil }
+        return clickedWord.range
     }
 
     private func show(_ item: Reading.CheckItem, in reading: Reading) {
         if let region = item.region {
             selection = nil
+            clickedWord = nil
             pdfFocus = PDFFocus(page: region.page, rect: region.bounds, movesView: true)
             return
         }
@@ -515,6 +551,7 @@ private struct BlockRow: View {
     let isSelected: Bool
     let isEditing: Bool
     @Binding var draft: String
+    let markedWord: NSRange?
     let underlinesUnknownWords: Bool
     let knownWords: Set<String>
     let chapter: ChapterBadge?
@@ -610,6 +647,7 @@ private struct BlockRow: View {
                 BlockText(
                     text: block.currentText.isEmpty ? "(empty)" : block.currentText, font: nsFont,
                     color: block.isRemoved ? .tertiaryLabelColor : .labelColor, underlined: underlinedRanges,
+                    markedWord: markedWord,
                     knownWords: knownWords, onClick: onSelect, onDoubleClick: onEdit,
                     onEditWord: { range, rect in startWordEdit(range, rect) },
                     onReplaceWord: onReplaceWord, onAddToDictionary: { onAddToDictionary([$0]) }

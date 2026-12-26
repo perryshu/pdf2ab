@@ -10,6 +10,8 @@ struct BlockText: NSViewRepresentable {
     let color: NSColor
     /// Words to underline in red, in UTF-16 offsets.
     let underlined: [NSRange]
+    /// The word clicked on the PDF, shaded so it can be found in the text.
+    var markedWord: NSRange? = nil
     let knownWords: Set<String>
     var onClick: () -> Void
     var onDoubleClick: () -> Void
@@ -39,6 +41,10 @@ struct BlockText: NSViewRepresentable {
         for range in underlined where NSMaxRange(range) <= attributed.length {
             attributed.addAttributes(
                 [.underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: NSColor.systemRed], range: range)
+        }
+        if let markedWord, NSMaxRange(markedWord) <= attributed.length {
+            attributed.addAttribute(
+                .backgroundColor, value: NSColor.controlAccentColor.withAlphaComponent(0.3), range: markedWord)
         }
         if view.attributedString() != attributed {
             view.textStorage?.setAttributedString(attributed)
