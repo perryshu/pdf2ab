@@ -321,6 +321,30 @@ private func spoken(_ blocks: [Block]) -> String {
         #expect(result.first?.kind == .paragraph)
     }
 
+    /// A scan's page number read with a speck ("'73") on a page that starts mid-sentence:
+    /// the number is left out and the sentence continues the paragraph on the page before.
+    @Test func speckledPageNumberDoesNotSwallowContinuedParagraph() async throws {
+        let first = TestPDF.lines(
+            [
+                "The law in its relationship with the Cross and the Spirit is not",
+                "treated in the same way by every writer, as if the law represents the",
+            ], top: 200, size: 12, leading: 16)
+        let second =
+            [TextRun(text: "'73", x: 500, y: 730, size: 7)]
+            + TestPDF.lines(
+                [
+                    "condemnation of the former aeon, the age of the world and of the",
+                    "flesh. If we read the Old Testament we notice that the law rests",
+                    "on the foundation of grace as the principle of the covenant.",
+                ], top: 690, size: 12, leading: 16)
+        let result = try await blocks(try TestPDF.make([first, second], name: "speckled-page-number"))
+        let kept = result.filter { !$0.isRemoved }
+
+        #expect(result.contains { $0.removal == .pageNumber && $0.text == "'73" })
+        #expect(kept.count == 1)
+        #expect(kept.first?.text.contains("represents the condemnation of the former aeon") == true)
+    }
+
     @Test func listItemContinuesOnNextPageAndTightMarkerIsAList() async throws {
         let first = TestPDF.lines(
             [

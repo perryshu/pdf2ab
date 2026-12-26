@@ -132,11 +132,17 @@ enum Cleaner {
     private static func edgeLines(of page: ExtractedPage) -> [Int: Edge] {
         let margin = page.bounds.height * marginFraction
         let rows = sortedRows(page.lines.indices.map { (index: $0, bounds: page.lines[$0].bounds) })
+        // A scan can sit low or high on its paper, so the margin is also measured from where
+        // the text starts.
+        let textTop = page.lines.map(\.bounds.maxY).max() ?? page.bounds.maxY
+        let textBottom = page.lines.map(\.bounds.minY).min() ?? page.bounds.minY
+        let topLimit = min(page.bounds.maxY - margin, textTop - margin / 2)
+        let bottomLimit = max(page.bounds.minY + margin, textBottom + margin / 2)
 
         func marginRows(_ ordered: [[Int]], edge: Edge) -> [Int: Edge] {
             func inMargin(_ index: Int) -> Bool {
                 let midY = page.lines[index].bounds.midY
-                return edge == .top ? midY > page.bounds.maxY - margin : midY < page.bounds.minY + margin
+                return edge == .top ? midY > topLimit : midY < bottomLimit
             }
             // One row first, then two: the first body line can also sit inside the margin.
             for count in 1...2 where count <= ordered.count {
@@ -190,8 +196,9 @@ enum Cleaner {
 
     nonisolated(unsafe) private static let romanNumeral =
         /(?=[ivxlcdm])m{0,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})/
+    // OCR adds specks around page numbers: "'73", "73.".
     nonisolated(unsafe) private static let pageNumber =
-        /(?i)(?:page\s+)?[-–—]?\s*(?:\d{1,4}|(?=[ivxlcdm])m{0,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3}))\s*[-–—]?(?:\s+of\s+\d{1,4})?/
+        /(?i)['‘’`.,•]?\s*(?:page\s+)?[-–—]?\s*(?:\d{1,4}|(?=[ivxlcdm])m{0,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3}))\s*[-–—]?(?:\s+of\s+\d{1,4})?\s*['‘’`.,•]?/
 
     /// Margin text found on two or more pages, compared with digits normalized.
     /// Comparing text rather than position also catches headers that alternate
@@ -268,7 +275,7 @@ enum Cleaner {
         return drafts
     }
 
-    nonisolated(unsafe) private static let bareNumber = /[-–—]?\s*\d{1,4}\s*[-–—]?/
+    nonisolated(unsafe) private static let bareNumber = /['‘’`.,•]?\s*[-–—]?\s*\d{1,4}\s*[-–—]?\s*['‘’`.,•]?/
 
     /// Smaller text with no body-size text below it in the same horizontal span, then any
     /// numbered note under it. OCR measures note lines inconsistently, so a numbered line
@@ -667,6 +674,10 @@ enum Cleaner {
                 continues(result[index], with: draft)
             {
                 result[index].block.text = vocabulary.join(result[index].block.text, draft.block.text)
+                // On the same page the block covers both parts, so clicking either part selects it.
+                if result[index].block.page == draft.block.page {
+                    result[index].block.bounds = result[index].block.bounds.union(draft.block.bounds)
+                }
                 result[index].lastLineIsFull = draft.lastLineIsFull
                 continue
             }
