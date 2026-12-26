@@ -75,7 +75,7 @@ private struct GeneralSettings: View {
 
 private struct StorageSettings: View {
     @Environment(Library.self) private var library
-    @AppStorage(AudiobookJob.keepsSpeechKey) private var keepsSpeech = false
+    @AppStorage(AudiobookJob.keepsSpeechKey) private var keepsSpeech = true
 
     @State private var sizes: Sizes?
     @State private var confirmingDeleteAll = false
@@ -110,7 +110,7 @@ private struct StorageSettings: View {
             Section {
                 row(
                     "Saved speech", systemImage: "square.stack.3d.up",
-                    about: "Parts of audiobooks already spoken, kept so a stopped audiobook can continue where it left off. Safe to delete: anything deleted is simply spoken again next time.",
+                    about: "Parts of audiobooks already spoken. A stopped audiobook continues from them, and a finished one, or some of its chapters, can be made again in seconds. Safe to delete: anything deleted is simply spoken again when needed.",
                     size: sizes?.totalSpeech
                 ) {
                     Button("Delete All…", role: .destructive) { confirmingDeleteAll = true }
@@ -139,7 +139,7 @@ private struct StorageSettings: View {
                 }
                 Toggle(isOn: $keepsSpeech) {
                     Text("Keep saved speech after an audiobook is finished")
-                    Text("Creating it again after changing a name, the voice or a few words is then much faster, because only the changed parts are spoken. Uses more space.")
+                    Text("Making an audiobook again, or making just some chapters, then only speaks what changed. Turn off to save space.")
                 }
             }
         }

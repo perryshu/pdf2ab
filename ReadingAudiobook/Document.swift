@@ -114,6 +114,10 @@ struct Reading: Codable, Equatable, Identifiable, Sendable {
     /// later changes are missing from it.
     var audiobookFileName: String?
     var audiobookSignature: String?
+    /// The last audiobook made from only some chapters. Kept apart so making one never
+    /// replaces the audiobook of the whole reading.
+    var partAudiobookFileName: String?
+    var partAudiobookSignature: String?
     /// Chapters, by the id of the block that starts them, to leave out of the audiobook.
     var excludedChapters: Set<UUID>?
     /// Possibly misread words the person chose to leave as they are in this reading.
@@ -709,11 +713,13 @@ struct Pronunciation: Codable, Equatable, Identifiable, Sendable {
         guard let current = reading(step.reading.id) else { return nil }
         update(current.id) { reading in
             // Changed outside Review, so not part of any step.
-            let (title, fileName, signature) = (reading.title, reading.audiobookFileName, reading.audiobookSignature)
+            let kept = reading
             reading = step.reading
-            reading.title = title
-            reading.audiobookFileName = fileName
-            reading.audiobookSignature = signature
+            reading.title = kept.title
+            reading.audiobookFileName = kept.audiobookFileName
+            reading.audiobookSignature = kept.audiobookSignature
+            reading.partAudiobookFileName = kept.partAudiobookFileName
+            reading.partAudiobookSignature = kept.partAudiobookSignature
         }
         if !step.words.isEmpty {
             if addingWords { addToDictionary(Array(step.words)) } else { removeFromDictionary(step.words) }
@@ -763,9 +769,11 @@ struct Pronunciation: Codable, Equatable, Identifiable, Sendable {
         savedSpeechChanges += 1
     }
 
-    /// The last audiobook made for a reading, if its file is still there.
-    func audiobookURL(for id: UUID) -> URL? {
-        guard let name = reading(id)?.audiobookFileName else { return nil }
+    /// The last audiobook made for a reading, of all of it or of only some chapters, if its
+    /// file is still there.
+    func audiobookURL(for id: UUID, whole: Bool = true) -> URL? {
+        guard let reading = reading(id), let name = whole ? reading.audiobookFileName : reading.partAudiobookFileName
+        else { return nil }
         let url = folder.appending(path: "\(id.uuidString)/\(name)")
         return FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) ? url : nil
     }
@@ -777,14 +785,22 @@ struct Pronunciation: Codable, Equatable, Identifiable, Sendable {
         return folder.appending(path: "\(id.uuidString)/\(name.isEmpty ? "Audiobook" : name).m4b")
     }
 
-    /// Remembers a finished audiobook, removing the previous one if its name differed.
-    func recordAudiobook(_ id: UUID, at url: URL, signature: String) {
-        if let old = audiobookURL(for: id), old.standardizedFileURL != url.standardizedFileURL {
+    /// Remembers a finished audiobook, removing the previous one of the same kind if its
+    /// name differed. An audiobook of some chapters never removes the whole one, or the reverse.
+    func recordAudiobook(_ id: UUID, at url: URL, signature: String, whole: Bool = true) {
+        if let old = audiobookURL(for: id, whole: whole), old.standardizedFileURL != url.standardizedFileURL,
+            old.standardizedFileURL != audiobookURL(for: id, whole: !whole)?.standardizedFileURL
+        {
             try? FileManager.default.removeItem(at: old)
         }
         update(id) {
-            $0.audiobookFileName = url.lastPathComponent
-            $0.audiobookSignature = signature
+            if whole {
+                $0.audiobookFileName = url.lastPathComponent
+                $0.audiobookSignature = signature
+            } else {
+                $0.partAudiobookFileName = url.lastPathComponent
+                $0.partAudiobookSignature = signature
+            }
         }
     }
 

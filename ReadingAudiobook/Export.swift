@@ -1,3 +1,4 @@
+import AVFoundation
 import CryptoKit
 import Foundation
 
@@ -91,39 +92,70 @@ struct ChunkCache: Sendable {
 
     func url(for text: String) -> URL {
         let pronunciations = Pronunciation.used(in: text, from: lexicon)
-        return folder.appending(path: Self.hash("\(Speech.modelVersion)\n\(voice)\n\(pronunciations)\n\(text)") + ".pcm")
+        return folder.appending(path: Self.hash("\(Speech.modelVersion)\n\(voice)\n\(pronunciations)\n\(text)") + ".caf")
     }
 
     func contains(_ text: String) -> Bool {
         FileManager.default.fileExists(atPath: url(for: text).path(percentEncoded: false))
     }
 
-    /// Stored as 16-bit samples: half the space of the voice's 32-bit output and no audible
-    /// difference once encoded at 64 kbps.
+    private static var format: AVAudioFormat? {
+        AVAudioFormat(standardFormatWithSampleRate: Double(Speech.sampleRate), channels: 1)
+    }
+
+    /// Stored as Apple Lossless at 16 bits: about a quarter of the voice's 32-bit output,
+    /// with no audible difference once encoded for the audiobook.
     func save(_ samples: [Float], for text: String) throws {
+        guard let format = Self.format,
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(max(samples.count, 1))),
+            let channel = buffer.floatChannelData?[0]
+        else { throw CocoaError(.fileWriteUnknown) }
+        buffer.frameLength = AVAudioFrameCount(samples.count)
+        for (index, sample) in samples.enumerated() { channel[index] = sample }
+
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let values = samples.map { Int16((max(-1, min(1, $0)) * Float(Int16.max)).rounded()).littleEndian }
-        let data = values.withUnsafeBytes { Data($0) }
-        try data.write(to: url(for: text), options: .atomic)
+        let destination = url(for: text)
+        // Written beside the final name and moved into place, so a crash never leaves a
+        // half-written file that looks finished.
+        let partial = destination.deletingPathExtension().appendingPathExtension("partial.caf")
+        try? FileManager.default.removeItem(at: partial)
+        do {
+            let file = try AVAudioFile(
+                forWriting: partial,
+                settings: [
+                    AVFormatIDKey: kAudioFormatAppleLossless,
+                    AVSampleRateKey: Speech.sampleRate,
+                    AVNumberOfChannelsKey: 1,
+                    AVEncoderBitDepthHintKey: 16,
+                ],
+                commonFormat: .pcmFormatFloat32, interleaved: false)
+            if samples.count > 0 { try file.write(from: buffer) }
+        }
+        _ = try FileManager.default.replaceItemAt(destination, withItemAt: partial)
     }
 
     func samples(for text: String) throws -> [Float] {
-        let data = try Data(contentsOf: url(for: text))
-        return data.withUnsafeBytes { buffer in
-            buffer.bindMemory(to: Int16.self).map { Float(Int16(littleEndian: $0)) / Float(Int16.max) }
+        let file = try AVAudioFile(forReading: url(for: text), commonFormat: .pcmFormatFloat32, interleaved: false)
+        let length = AVAudioFrameCount(file.length)
+        guard length > 0 else { return [] }
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: length) else {
+            throw CocoaError(.fileReadCorruptFile)
         }
+        try file.read(into: buffer)
+        guard let channel = buffer.floatChannelData?[0] else { throw CocoaError(.fileReadCorruptFile) }
+        return Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
     }
 
     func sampleCount(for text: String) throws -> Int {
-        let size = try FileManager.default.attributesOfItem(atPath: url(for: text).path(percentEncoded: false))[.size]
-        return ((size as? Int) ?? 0) / MemoryLayout<Int16>.size
+        Int(try AVAudioFile(forReading: url(for: text)).length)
     }
 
     /// Deletes saved speech the plan no longer uses, so the folder does not keep growing.
+    /// Also clears speech saved in the older raw format, which is no longer read.
     func removeAll(except texts: [String]) {
         let keep = Set(texts.map { url(for: $0).lastPathComponent })
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        for file in files where file.pathExtension == "pcm" && !keep.contains(file.lastPathComponent) {
+        for file in files where ["caf", "pcm"].contains(file.pathExtension) && !keep.contains(file.lastPathComponent) {
             try? FileManager.default.removeItem(at: file)
         }
     }
@@ -137,14 +169,15 @@ enum AudiobookMaker {
         var secondsLeft: Double?
     }
 
-    /// Speaks every piece of text not already saved. A piece that fails is tried once more,
+    /// Speaks every piece of text not already saved. Saved speech for text in neither the plan
+    /// nor `keeping` is deleted, so leaving chapters out doesn't throw away their speech. A piece that fails is tried once more,
     /// then left out and returned, so the rest is still saved for the next try.
     @concurrent static func speak(
-        _ plan: AudiobookPlan, speech: Speech, cache: ChunkCache,
+        _ plan: AudiobookPlan, keeping: [String] = [], speech: Speech, cache: ChunkCache,
         progress: @escaping @Sendable (Progress) async -> Void
     ) async throws -> [String] {
         let texts = plan.texts
-        cache.removeAll(except: texts)
+        cache.removeAll(except: texts + keeping)
         let missing = texts.filter { !cache.contains($0) }
         var done = texts.count - missing.count
         guard !missing.isEmpty else { return [] }

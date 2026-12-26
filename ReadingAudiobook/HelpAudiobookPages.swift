@@ -21,7 +21,7 @@ struct ChaptersHelp: View {
             }
             HelpSection(title: "Choosing chapters for the audiobook") {
                 HelpText("On the **Create Audiobook** screen, every chapter has a tick box. Untick a chapter to leave it out of the audiobook. **Include All** ticks them all again. The pencil button beside a chapter renames it.")
-                HelpText("When only some chapters are included, the file name says which, such as “History of Rome - 3 of 8 chapters”.")
+                HelpText("When only some chapters are included, the file name says which, such as “History of Rome - 3 of 8 chapters”. An audiobook of some chapters is kept apart from the one of the whole reading, so making one never replaces the other. Making a new one of some chapters replaces the earlier one of some chapters.")
             }
             HelpTip("Leaving a chapter out of the audiobook does not remove its text from the reading. Tick it again at any time to put it back.")
             ChaptersTryIt()
@@ -175,7 +175,7 @@ struct CreatingHelp: View {
             HelpSection(title: "When it is finished") {
                 HelpText("You will see **Your audiobook is ready** with the file’s name. The file is an audiobook (.m4b) with a chapter marker at the start of each chapter, so a player can skip between them.")
                 HelpText("Click **Share or AirDrop…** to send it to your iPhone, or **Show in Finder** to see the file. **Choose Different Chapters…** takes you back to the choices to make it again.")
-                HelpText("If you change the reading, its names or the voice afterwards, the screen says “This reading or its voice changed after its audiobook was made.” Click **Create Audiobook** to make it again with your changes. To make this quicker, turn on **Keep saved speech after an audiobook is finished** in Settings, so only the changed parts are spoken again.")
+                HelpText("If you change the reading, its names or the voice afterwards, the screen says “This reading or its voice changed after its audiobook was made.” Click **Create Audiobook** to make it again with your changes. Only the changed parts are spoken again, so it is quick. A new voice means every part is spoken again.")
             }
             HelpTip("A long reading can take a while to make. Let it run while you do something else, or click **Stop** and continue later. Nothing is lost.")
             CreatingTryIt()

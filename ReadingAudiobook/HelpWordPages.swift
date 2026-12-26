@@ -123,7 +123,7 @@ struct NamesHelp: View {
             HelpSection(title: "Where it is used") {
                 HelpText("A saved word is said your way in every reading, when you click **Listen**, and in every audiobook you make. It matches whole words only and ignores capital letters, so “Siobhan” and “SIOBHAN” are both changed, and so is “Siobhan’s”.")
                 HelpText("Each entry is one word. For a two-word name, add each word on its own.")
-                HelpText("If you change a word after making an audiobook, create it again to hear the change. With **Keep saved speech after an audiobook is finished** turned on in Settings, only the parts with that word are spoken again.")
+                HelpText("If you change a word after making an audiobook, create it again to hear the change. Only the parts with that word are spoken again, so it is quick.")
             }
             HelpSection(title: "Changing or removing a saved word") {
                 HelpText("Saved words are listed below the boxes. Click **Hear** to listen to one, **Change** to adjust it, or the minus button to remove it so the voice goes back to saying it on its own. Click **Done** to close the window.")

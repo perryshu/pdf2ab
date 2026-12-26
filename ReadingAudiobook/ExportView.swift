@@ -23,7 +23,8 @@ import SwiftUI
     static let keepsSpeechKey = "keepsSavedSpeech"
 
     func start(
-        _ plan: AudiobookPlan, cache: ChunkCache, to url: URL, onFinished: @escaping @MainActor () -> Void
+        _ plan: AudiobookPlan, keeping: [String], cache: ChunkCache, to url: URL,
+        onFinished: @escaping @MainActor () -> Void
     ) {
         guard !isRunning else { return }
         guard !plan.texts.isEmpty else {
@@ -37,7 +38,9 @@ import SwiftUI
                 options: [.userInitiated, .idleSystemSleepDisabled], reason: "Creating an audiobook")
             defer { ProcessInfo.processInfo.endActivity(activity) }
             do {
-                let unspoken = try await AudiobookMaker.speak(plan, speech: Speech(voice: cache.voice, lexicon: cache.lexicon), cache: cache) {
+                let unspoken = try await AudiobookMaker.speak(
+                    plan, keeping: keeping, speech: Speech(voice: cache.voice, lexicon: cache.lexicon), cache: cache
+                ) {
                     [weak self] progress in
                     await self?.report(progress)
                 }
@@ -49,7 +52,7 @@ import SwiftUI
                 try await AudiobookMaker.write(plan, cache: cache, to: url)
                 // The finished file is a fraction of the size of the saved speech, which is
                 // only needed to continue an unfinished audiobook or to remake it quickly.
-                if !UserDefaults.standard.bool(forKey: Self.keepsSpeechKey) {
+                if !(UserDefaults.standard.object(forKey: Self.keepsSpeechKey) as? Bool ?? true) {
                     try? FileManager.default.removeItem(at: cache.folder)
                 }
                 onFinished()
@@ -146,7 +149,7 @@ struct ExportView: View {
                 library.creatingAudiobook = job.isRunning ? readingID : nil
             }
             .onChange(of: job.stage) {
-                if job.stage == .ready {
+                if job.stage == .ready || job.stage == .finished {
                     alreadySpoken = plan.texts.count { cache.contains($0) }
                 }
             }
@@ -160,14 +163,15 @@ struct ExportView: View {
 
     @ViewBuilder
     private func content(reading: Reading, plan: AudiobookPlan, cache: ChunkCache, signature: String) -> some View {
-        let existing = library.audiobookURL(for: readingID)
-        let isCurrent = existing != nil && reading.audiobookSignature == signature
+        let whole = isWhole(plan, reading)
+        let existing = library.audiobookURL(for: readingID, whole: whole)
+        let isCurrent = existing != nil && (whole ? reading.audiobookSignature : reading.partAudiobookSignature) == signature
         switch job.stage {
         case .speaking, .saving:
             working(reading)
         case .finished:
             if let existing, !choosing {
-                finished(existing)
+                finished(existing, other: library.audiobookURL(for: readingID, whole: !whole))
             } else {
                 ready(reading: reading, plan: plan, outdated: false, cache: cache, signature: signature)
             }
@@ -178,9 +182,9 @@ struct ExportView: View {
             unspoken(texts, plan: plan, cache: cache, signature: signature)
         case .ready:
             if let existing, isCurrent, !choosing {
-                finished(existing)
+                finished(existing, other: library.audiobookURL(for: readingID, whole: !whole))
             } else {
-                ready(reading: reading, plan: plan, outdated: existing != nil, cache: cache, signature: signature)
+                ready(reading: reading, plan: plan, outdated: whole && existing != nil && !isCurrent, cache: cache, signature: signature)
             }
         }
     }
@@ -204,10 +208,19 @@ struct ExportView: View {
                 .font(.title3)
             chapterList(reading: reading, plan: plan)
             voiceList(reading)
+            if !isWhole(plan, reading), let earlier = library.audiobookURL(for: readingID, whole: false),
+                earlier.lastPathComponent != library.newAudiobookURL(for: readingID, named: fileName(plan)).lastPathComponent
+            {
+                Label(
+                    "This replaces the earlier audiobook of some chapters, “\(earlier.deletingPathExtension().lastPathComponent)”. The audiobook of the whole reading is kept.",
+                    systemImage: "info.circle")
+            }
             if alreadySpoken > 0, alreadySpoken < plan.texts.count {
                 Label(
                     "\(alreadySpoken) of \(plan.texts.count) parts were made before, so it will continue from there.",
                     systemImage: "arrow.clockwise")
+            } else if !plan.texts.isEmpty, alreadySpoken == plan.texts.count {
+                Label("Everything is already spoken, so this only takes a few seconds.", systemImage: "bolt")
             }
             startButton(
                 alreadySpoken > 0 && alreadySpoken < plan.texts.count ? "Continue Creating Audiobook" : "Create Audiobook",
@@ -386,7 +399,7 @@ struct ExportView: View {
         }
     }
 
-    private func finished(_ url: URL) -> some View {
+    private func finished(_ url: URL, other: URL?) -> some View {
         VStack(alignment: .leading, spacing: 20) {
             Label("Your audiobook is ready", systemImage: "checkmark.circle.fill")
                 .font(.largeTitle.bold())
@@ -407,6 +420,25 @@ struct ExportView: View {
                 .foregroundStyle(.secondary)
             Button("Choose Different Chapters…") { choosing = true }
                 .buttonStyle(.link)
+            if let other {
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Also kept")
+                        .font(.headline)
+                    HStack {
+                        Text(other.lastPathComponent)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        ShareLink(item: other) {
+                            Label("Share", systemImage: "square.and.arrow.up")
+                        }
+                        Button("Show in Finder", systemImage: "folder") {
+                            NSWorkspace.shared.activateFileViewerSelecting([other])
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -448,11 +480,14 @@ struct ExportView: View {
     private func startButton(_ title: String, plan: AudiobookPlan, cache: ChunkCache, signature: String) -> some View {
         Button(title) {
             let url = library.newAudiobookURL(for: readingID, named: fileName(plan))
+            let whole = library.reading(readingID).map { isWhole(plan, $0) } ?? true
             choosing = false
             // Making the audiobook loads its own copy of the voice.
             preview.unload()
-            job.start(plan, cache: cache, to: url) {
-                library.recordAudiobook(readingID, at: url, signature: signature)
+            // Speech for chapters left out this time is kept for the next audiobook.
+            let everything = library.reading(readingID).map { AudiobookPlan(reading: $0, allChapters: true).texts } ?? []
+            job.start(plan, keeping: everything, cache: cache, to: url) {
+                library.recordAudiobook(readingID, at: url, signature: signature, whole: whole)
             }
         }
         .disabled(plan.texts.isEmpty)
@@ -461,6 +496,10 @@ struct ExportView: View {
     }
 
     // MARK: - Wording
+
+    private func isWhole(_ plan: AudiobookPlan, _ reading: Reading) -> Bool {
+        plan.chapters.count == reading.chapterMarks.count || reading.chapterMarks.count <= 1
+    }
 
     /// The reading's title, plus which chapters when only some are included.
     private func fileName(_ plan: AudiobookPlan) -> String {

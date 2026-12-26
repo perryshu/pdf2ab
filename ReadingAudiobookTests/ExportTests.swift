@@ -192,4 +192,54 @@ private func temporaryFolder() -> URL {
         #expect(!FileManager.default.fileExists(atPath: library.audioFolder(for: idle).path(percentEncoded: false)))
         #expect(library.savedSpeechChanges == 1)
     }
+
+    @MainActor @Test func anAudiobookOfSomeChaptersNeverReplacesTheWholeOne() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "Books-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let saved = reading([block("One.")])
+        let item = folder.appending(path: saved.id.uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: item, withIntermediateDirectories: true)
+        try JSONEncoder().encode(saved).write(to: item.appending(path: "reading.json"))
+        let library = Library(folder: folder)
+        let id = saved.id
+        func make(_ name: String, whole: Bool) throws -> URL {
+            let url = library.newAudiobookURL(for: id, named: name)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data([1]).write(to: url)
+            library.recordAudiobook(id, at: url, signature: name, whole: whole)
+            return url
+        }
+        let wholeBook = try make("Book", whole: true)
+        let first = try make("Book - Chapter 1", whole: false)
+        #expect(library.audiobookURL(for: id) == wholeBook)
+        #expect(library.audiobookURL(for: id, whole: false) == first)
+
+        let second = try make("Book - Chapter 2", whole: false)
+        #expect(!FileManager.default.fileExists(atPath: first.path(percentEncoded: false)))
+        #expect(library.audiobookURL(for: id, whole: false) == second)
+        #expect(library.audiobookURL(for: id) == wholeBook)
+        #expect(library.reading(id)?.audiobookSignature == "Book")
+    }
+
+    @Test func makingSomeChaptersKeepsTheSpeechOfTheOthers() async throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var book = reading([
+            block("Introduction", kind: .heading), block("One."),
+            block("Ending", kind: .heading), block("Two."),
+        ])
+        let cache = ChunkCache(folder: folder, voice: "a")
+        let everything = AudiobookPlan(reading: book).texts
+        for text in everything { try cache.save([0.1], for: text) }
+        try cache.save([0.1], for: "Text no longer in the reading.")
+
+        book.excludedChapters = [book.chapterMarks[1].blockID]
+        let some = AudiobookPlan(reading: book)
+        #expect(some.texts.count < everything.count)
+        // Everything is saved, so nothing is spoken and the voice is never loaded.
+        let unspoken = try await AudiobookMaker.speak(some, keeping: everything, speech: Speech(), cache: cache) { _ in }
+        #expect(unspoken.isEmpty)
+        #expect(everything.allSatisfy(cache.contains))
+        #expect(!cache.contains("Text no longer in the reading."))
+    }
 }

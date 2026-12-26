@@ -403,8 +403,8 @@ struct SettingsHelp: View {
                 HelpText("Storage shows how much space the app uses, with **Show in Finder** to see the files.")
                 HelpPoint("books.vertical", "**Readings and audiobooks** are your PDFs, your changes and the finished audiobooks.")
                 HelpPoint("waveform", "**Voice files** are needed to read aloud. They are downloaded once.")
-                HelpPoint("square.stack.3d.up", "**Saved speech** is the parts of an audiobook already spoken, kept so a stopped audiobook can continue. Delete it for one reading with the trash button, or all at once with **Delete All…**. Nothing is lost: deleted speech is simply spoken again when needed.")
-                HelpPoint("checkmark.square", "**Keep saved speech after an audiobook is finished** makes creating an audiobook again much faster after a small change, but uses more space. It is off at first.")
+                HelpPoint("square.stack.3d.up", "**Saved speech** is the parts of an audiobook already spoken, kept so a stopped audiobook can continue and a finished one can be made again in seconds. Delete it for one reading with the trash button, or all at once with **Delete All…**. Nothing is lost: deleted speech is simply spoken again when needed.")
+                HelpPoint("checkmark.square", "**Keep saved speech after an audiobook is finished** is on at first. Making an audiobook again, or making just some chapters, then only speaks what changed. Turn it off to save space; each audiobook is then spoken from the start every time.")
             }
             HelpTip("Saved speech for an audiobook that is being made right now can’t be deleted until it finishes or you stop it.")
             HelpSection(title: "Text size, right here") {
