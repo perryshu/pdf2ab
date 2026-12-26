@@ -132,7 +132,6 @@ struct HelpPage<Content: View>: View {
             }
             content
         }
-        .textSelection(.enabled)
     }
 }
 
@@ -201,7 +200,7 @@ struct HelpTip: View {
     }
 }
 
-/// A box with a small working copy of a feature, to practise on. Nothing done here changes
+/// A box with a small working copy of a feature, to practice on. Nothing done here changes
 /// any reading, the dictionary or the names list.
 struct TryIt<Content: View>: View {
     var title = "Try It"
@@ -341,7 +340,7 @@ struct WelcomeHelp: View {
         ) {
             HelpSection(title: "The four steps") {
                 HelpPoint("1.circle.fill", "**Add a PDF.** Click **Add PDFs…** or drag a PDF onto the window. The app reads the text, even from scanned pages.")
-                HelpPoint("2.circle.fill", "**Check the text.** The reading opens beside its PDF. Page numbers, headers and footnotes are already left out, shown in grey. Fix anything the app got wrong.")
+                HelpPoint("2.circle.fill", "**Check the text.** The reading opens beside its PDF. Page numbers, headers and footnotes are already left out, shown in gray. Fix anything the app got wrong.")
                 HelpPoint("3.circle.fill", "**Create the audiobook.** Click **Create Audiobook**, choose a voice and the chapters, and start. You can stop at any time and continue later.")
                 HelpPoint("4.circle.fill", "**Send it to your iPhone.** Click **Share or AirDrop…** and open it in BookPlayer.")
             }

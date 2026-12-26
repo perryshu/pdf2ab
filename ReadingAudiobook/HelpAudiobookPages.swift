@@ -503,7 +503,7 @@ struct ProblemsHelp: View {
                     link: .checks)
                 Problem(
                     "Some text is missing",
-                    "The app may have left it out, for example as a footnote or a header. Left-out text is still shown in grey with the reason. Click it, then click **Restore**. If the text isn’t there at all, click the paragraph before it and click **Add Text Below** to type it in.",
+                    "The app may have left it out, for example as a footnote or a header. Left-out text is still shown in gray with the reason. Click it, then click **Restore**. If the text isn’t there at all, click the paragraph before it and click **Add Text Below** to type it in.",
                     link: .review)
                 Problem(
                     "A page header or page number would be read aloud",

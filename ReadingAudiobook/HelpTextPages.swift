@@ -149,9 +149,9 @@ struct ReviewHelp: View {
                 HelpText("Click a paragraph on either side and the other side follows: clicking the PDF selects that paragraph in the text, and clicking the text outlines it on the PDF.")
                 HelpText("Below the PDF you can go up or down a page, type a page number and press Return, zoom out and in, or click **Fit** to fit the page to the width. **Show PDF** in the toolbar hides or shows the PDF.")
             }
-            HelpSection(title: "Left out, shown in grey") {
-                HelpText("The app leaves out things that should not be read aloud. They stay in the list in grey, with the reason, such as “Left out: Page number”. Reasons include a repeated page header or footer, a page number, a footnote, a table, a figure caption, the table of contents, an index, or a stray mark with nothing to read.")
-                HelpPoint("arrow.uturn.backward", "**Restore** puts a grey paragraph back, so it is read aloud.")
+            HelpSection(title: "Left out, shown in gray") {
+                HelpText("The app leaves out things that should not be read aloud. They stay in the list in gray, with the reason, such as “Left out: Page number”. Reasons include a repeated page header or footer, a page number, a footnote, a table, a figure caption, the table of contents, an index, or a stray mark with nothing to read.")
+                HelpPoint("arrow.uturn.backward", "**Restore** puts a gray paragraph back, so it is read aloud.")
                 HelpPoint("minus.circle", "**Remove** leaves a paragraph out. It shows “Left out: Removed by you”.")
                 HelpPoint("textformat", "The small word above each paragraph, such as **Paragraph**, is a menu. Change it to **Title**, **Heading**, **Paragraph**, **List item** or **Quote**. Headings get a longer pause before them and can start chapters.")
             }
@@ -174,8 +174,8 @@ struct ReviewHelp: View {
                 HelpText("With a paragraph selected, the up and down arrow keys move to the next one, Delete removes or restores it, and Return starts editing it.")
                 HelpText("Changes are saved as you go. When you open a reading again, it goes back to the paragraph and PDF page where you left off.")
             }
-            HelpTip("A grey paragraph is not lost, only skipped. If the app left out something that should be read, such as a footnote you want, click **Restore**.")
-            TryIt(instructions: "Click a paragraph to select it. Restore the grey page number and it would be read aloud; remove it again to leave it out. Select a paragraph that is read and click Listen to hear it.") {
+            HelpTip("A gray paragraph is not lost, only skipped. If the app left out something that should be read, such as a footnote you want, click **Restore**.")
+            TryIt(instructions: "Click a paragraph to select it. Restore the gray page number and it would be read aloud; remove it again to leave it out. Select a paragraph that is read and click Listen to hear it.") {
                 PracticeReview()
             }
             HStack(spacing: 16) {
@@ -283,7 +283,7 @@ struct ChecksHelp: View {
                 HelpPoint("checkmark", "**Spelled Right** means the word is correct. It is added to your dictionary and not listed again.")
                 HelpPoint("eye.slash", "**Ignore** takes something off the list without changing anything. **Ignore All** does that for everything on the list.")
                 HelpPoint("arrow.counterclockwise", "**Show Ignored** brings back what you ignored, each with **Check Again**. **Check All Again** puts all of them back on the list. **Hide Ignored** hides them again.")
-                HelpText("After you deal with one, the next one is shown straight away with a coloured border, so you can work down the list.")
+                HelpText("After you deal with one, the next one is shown straight away with a colored border, so you can work down the list.")
             }
             HelpSection(title: "Fixing the text itself") {
                 HelpText("Many things go away on their own once you fix them. If a line was hard to read, retype it with **Edit Text** or click **Remove**. If text is missing, type it in with **Add Text Below**.")
