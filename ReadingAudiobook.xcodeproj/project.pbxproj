@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		A10000000000000000000102 /* FluidAudioShim in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000101 /* FluidAudioShim */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		A10000000000000000000020 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -39,6 +43,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000000000000000000102 /* FluidAudioShim in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -90,6 +95,7 @@
 			);
 			name = ReadingAudiobook;
 			packageProductDependencies = (
+				A10000000000000000000101 /* FluidAudioShim */,
 			);
 			productName = ReadingAudiobook;
 			productReference = A10000000000000000000030 /* ReadingAudiobook.app */;
@@ -146,6 +152,9 @@
 			);
 			mainGroup = A10000000000000000000060;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				A10000000000000000000100 /* XCLocalSwiftPackageReference "FluidAudioShim" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A10000000000000000000061 /* Products */;
 			projectDirPath = "";
@@ -342,6 +351,21 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		A10000000000000000000100 /* XCLocalSwiftPackageReference "FluidAudioShim" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = FluidAudioShim;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A10000000000000000000101 /* FluidAudioShim */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A10000000000000000000100 /* XCLocalSwiftPackageReference "FluidAudioShim" */;
+			productName = FluidAudioShim;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = A10000000000000000000001 /* Project object */;
 }

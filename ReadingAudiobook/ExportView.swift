@@ -1,0 +1,310 @@
+import AppKit
+import SwiftUI
+
+/// Making one audiobook: start, progress, stopping, and continuing where it left off.
+@MainActor @Observable final class AudiobookJob {
+    enum Stage: Equatable {
+        case ready
+        case speaking
+        case saving
+        case finished
+        case failed(String)
+        /// Pieces of text that could not be spoken, even after a second try.
+        case unspoken([String])
+    }
+
+    private(set) var stage = Stage.ready
+    private(set) var progress: AudiobookMaker.Progress?
+    private var task: Task<Void, Never>?
+
+    var isRunning: Bool { stage == .speaking || stage == .saving }
+
+    func start(
+        _ plan: AudiobookPlan, cache: ChunkCache, to url: URL, onFinished: @escaping @MainActor () -> Void
+    ) {
+        guard !isRunning else { return }
+        guard !plan.texts.isEmpty else {
+            stage = .failed("There is nothing to read aloud. Go back to Review and restore some text, then try again.")
+            return
+        }
+        stage = .speaking
+        progress = nil
+        task = Task {
+            let activity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiated, .idleSystemSleepDisabled], reason: "Creating an audiobook")
+            defer { ProcessInfo.processInfo.endActivity(activity) }
+            do {
+                let unspoken = try await AudiobookMaker.speak(plan, speech: Speech(voice: cache.voice), cache: cache) {
+                    [weak self] progress in
+                    await self?.report(progress)
+                }
+                guard unspoken.isEmpty else {
+                    stage = .unspoken(unspoken)
+                    return
+                }
+                stage = .saving
+                try await AudiobookMaker.write(plan, cache: cache, to: url)
+                onFinished()
+                stage = .finished
+            } catch {
+                stage = Task.isCancelled || error is CancellationError ? .ready : .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Stops after the current piece. Everything already spoken is kept for next time.
+    func stop() {
+        task?.cancel()
+        task = nil
+    }
+
+    private func report(_ progress: AudiobookMaker.Progress) {
+        self.progress = progress
+    }
+}
+
+struct ExportView: View {
+    @Environment(Library.self) private var library
+    let readingID: UUID
+    var onClose: () -> Void
+
+    @State private var job = AudiobookJob()
+    /// Pieces already spoken by an earlier, stopped run.
+    @State private var alreadySpoken = 0
+    @State private var confirmingLeave = false
+    @State private var showsChapters = false
+
+    var body: some View {
+        if let reading = library.reading(readingID) {
+            let plan = AudiobookPlan(reading: reading)
+            let cache = ChunkCache(
+                folder: library.audioFolder(for: readingID), voice: Speech.defaultVoice, pronunciations: "")
+            let signature = plan.signature(voice: cache.voice, pronunciations: cache.pronunciations)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    content(reading: reading, plan: plan, cache: cache, signature: signature)
+                }
+                .padding(32)
+                .frame(maxWidth: 640, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+            .navigationTitle(reading.title)
+            .toolbar {
+                ToolbarItem(placement: .navigation) {
+                    Button {
+                        if job.isRunning { confirmingLeave = true } else { onClose() }
+                    } label: {
+                        Label("Review", systemImage: "chevron.left")
+                    }
+                    .help("Back to the text")
+                }
+            }
+            .confirmationDialog("Stop creating the audiobook?", isPresented: $confirmingLeave) {
+                Button("Stop and Go Back") {
+                    job.stop()
+                    onClose()
+                }
+                Button("Keep Going", role: .cancel) {}
+            } message: {
+                Text("What is done so far is kept, so you can continue later.")
+            }
+            .task(id: signature) {
+                let texts = plan.texts
+                alreadySpoken = await Task.detached { texts.count { cache.contains($0) } }.value
+            }
+            .onChange(of: job.stage) {
+                if job.stage == .ready {
+                    alreadySpoken = plan.texts.count { cache.contains($0) }
+                }
+            }
+            .onDisappear { job.stop() }
+        }
+    }
+
+    @ViewBuilder
+    private func content(reading: Reading, plan: AudiobookPlan, cache: ChunkCache, signature: String) -> some View {
+        let existing = library.audiobookURL(for: readingID)
+        let isCurrent = existing != nil && reading.audiobookSignature == signature
+        switch job.stage {
+        case .speaking, .saving:
+            working(reading)
+        case .finished:
+            if let existing { finished(existing) }
+        case .failed(let message):
+            problem(title: "The audiobook couldn’t be made", message: message)
+            startButton("Try Again", plan: plan, cache: cache, signature: signature)
+        case .unspoken(let texts):
+            unspoken(texts, plan: plan, cache: cache, signature: signature)
+        case .ready:
+            if let existing, isCurrent {
+                finished(existing)
+            } else {
+                ready(reading: reading, plan: plan, outdated: existing != nil, cache: cache, signature: signature)
+            }
+        }
+    }
+
+    // MARK: - Stages
+
+    private func ready(
+        reading: Reading, plan: AudiobookPlan, outdated: Bool, cache: ChunkCache, signature: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 20) {
+            Text("Create Audiobook")
+                .font(.largeTitle.bold())
+            if outdated {
+                Label(
+                    "You changed this reading after its audiobook was made. Create it again to include your changes.",
+                    systemImage: "exclamationmark.circle"
+                )
+                .foregroundStyle(.orange)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text(listeningTime(plan))
+                    .font(.title3)
+                Text(plan.chapters.count == 1 ? "1 chapter" : "\(plan.chapters.count) chapters")
+                    .foregroundStyle(.secondary)
+            }
+            DisclosureGroup("Chapters", isExpanded: $showsChapters) {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(plan.chapters.enumerated()), id: \.offset) { index, chapter in
+                        Text("\(index + 1). \(chapter.title)")
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 6)
+            }
+            if alreadySpoken > 0, alreadySpoken < plan.texts.count {
+                Label(
+                    "\(alreadySpoken) of \(plan.texts.count) parts were made before, so it will continue from there.",
+                    systemImage: "arrow.clockwise")
+            }
+            startButton(
+                alreadySpoken > 0 && alreadySpoken < plan.texts.count ? "Continue Creating Audiobook" : "Create Audiobook",
+                plan: plan, cache: cache, signature: signature)
+            Text("Your Mac stays awake until it is done. You can stop at any time and continue later, even after quitting.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func working(_ reading: Reading) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Creating “\(reading.title)”")
+                .font(.title2.bold())
+            if job.stage == .saving {
+                ProgressView()
+                    .progressViewStyle(.linear)
+                Text("Saving the audiobook…")
+                    .foregroundStyle(.secondary)
+            } else if let progress = job.progress, progress.total > 0 {
+                ProgressView(value: Double(progress.done), total: Double(progress.total))
+                Text("Part \(min(progress.done + 1, progress.total)) of \(progress.total)")
+                Text(timeLeft(progress))
+                    .foregroundStyle(.secondary)
+            } else {
+                ProgressView()
+                    .progressViewStyle(.linear)
+                Text("Getting the voice ready…")
+                    .foregroundStyle(.secondary)
+            }
+            Button("Stop") { job.stop() }
+                .controlSize(.large)
+            Text("What is done so far is kept, so you can continue later.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func finished(_ url: URL) -> some View {
+        VStack(alignment: .leading, spacing: 20) {
+            Label("Your audiobook is ready", systemImage: "checkmark.circle.fill")
+                .font(.largeTitle.bold())
+                .foregroundStyle(.green)
+            Text(url.lastPathComponent)
+                .font(.title3)
+            HStack(spacing: 12) {
+                ShareLink(item: url) {
+                    Label("Share or AirDrop…", systemImage: "square.and.arrow.up")
+                }
+                .buttonStyle(.borderedProminent)
+                Button("Show in Finder", systemImage: "folder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                }
+            }
+            .controlSize(.extraLarge)
+            Text("To listen on an iPhone, choose AirDrop, then open the file in BookPlayer.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func unspoken(_ texts: [String], plan: AudiobookPlan, cache: ChunkCache, signature: String) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            problem(
+                title: texts.count == 1 ? "1 part couldn’t be read aloud" : "\(texts.count) parts couldn’t be read aloud",
+                message: "Everything else is saved. Try again, or go back to Review and change or remove "
+                    + (texts.count == 1 ? "this part." : "these parts."))
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(texts.prefix(10).enumerated()), id: \.offset) { _, text in
+                    Text("“\(text.prefix(160))\(text.count > 160 ? "…" : "")”")
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(.quaternary))
+                }
+                if texts.count > 10 {
+                    Text("and \(texts.count - 10) more")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            HStack {
+                startButton("Try Again", plan: plan, cache: cache, signature: signature)
+                Button("Back to Review", action: onClose)
+                    .controlSize(.extraLarge)
+            }
+        }
+    }
+
+    private func problem(title: String, message: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(title, systemImage: "exclamationmark.triangle.fill")
+                .font(.title2.bold())
+                .foregroundStyle(.orange)
+            Text(message)
+        }
+    }
+
+    private func startButton(_ title: String, plan: AudiobookPlan, cache: ChunkCache, signature: String) -> some View {
+        Button(title) {
+            let url = library.newAudiobookURL(for: readingID)
+            job.start(plan, cache: cache, to: url) {
+                library.recordAudiobook(readingID, at: url, signature: signature)
+            }
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.extraLarge)
+    }
+
+    // MARK: - Wording
+
+    /// Kokoro reads at about 15 characters a second at normal speed.
+    private func listeningTime(_ plan: AudiobookPlan) -> String {
+        let speech = Double(plan.texts.reduce(0) { $0 + $1.count }) / 15
+        let pauses = plan.chapters.flatMap(\.parts).reduce(0.0) { total, part in
+            if case .pause(let seconds) = part { return total + seconds }
+            return total
+        }
+        return "About \(duration(speech + pauses)) of listening"
+    }
+
+    private func timeLeft(_ progress: AudiobookMaker.Progress) -> String {
+        guard let seconds = progress.secondsLeft else { return "Working out how long it will take…" }
+        return seconds < 60 ? "Less than a minute left" : "About \(duration(seconds)) left"
+    }
+
+    private func duration(_ seconds: Double) -> String {
+        let minutes = max(1, Int((seconds / 60).rounded()))
+        let hours = minutes / 60, rest = minutes % 60
+        func unit(_ count: Int, _ word: String) -> String { "\(count) \(word)\(count == 1 ? "" : "s")" }
+        if hours == 0 { return unit(minutes, "minute") }
+        return rest == 0 ? unit(hours, "hour") : "\(unit(hours, "hour")) \(unit(rest, "minute"))"
+    }
+}

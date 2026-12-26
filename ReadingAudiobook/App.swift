@@ -17,14 +17,22 @@ struct ReadingAudiobookApp: App {
 struct ContentView: View {
     @Environment(Library.self) private var library
     @State private var openReading: UUID?
+    @State private var exporting = false
 
     var body: some View {
         @Bindable var library = library
         Group {
             if let id = openReading, library.reading(id) != nil {
-                ReviewView(readingID: id) { openReading = nil }
+                if exporting {
+                    ExportView(readingID: id) { exporting = false }
+                } else {
+                    ReviewView(readingID: id, onClose: { openReading = nil }, onCreate: { exporting = true })
+                }
             } else {
-                LibraryView { openReading = $0 }
+                LibraryView {
+                    exporting = false
+                    openReading = $0
+                }
             }
         }
         .alert(

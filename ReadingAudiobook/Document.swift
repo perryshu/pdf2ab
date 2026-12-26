@@ -103,6 +103,10 @@ struct Reading: Codable, Identifiable, Sendable {
     /// Where the PDF was added from, for Show in Finder. Optional so readings saved before
     /// it still open.
     var originalPath: String?
+    /// The last audiobook made, and the plan signature it was made from, to tell whether
+    /// later changes are missing from it.
+    var audiobookFileName: String?
+    var audiobookSignature: String?
 
     var spokenText: String { Cleaner.spokenText(of: blocks, removingCitations: removesCitations) }
 
@@ -299,6 +303,36 @@ enum LibraryError: LocalizedError {
             }
         }
         readings.removeAll { $0.id == id }
+    }
+
+    func audioFolder(for id: UUID) -> URL {
+        folder.appending(path: "\(id.uuidString)/Audio", directoryHint: .isDirectory)
+    }
+
+    /// The last audiobook made for a reading, if its file is still there.
+    func audiobookURL(for id: UUID) -> URL? {
+        guard let name = reading(id)?.audiobookFileName else { return nil }
+        let url = folder.appending(path: "\(id.uuidString)/\(name)")
+        return FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) ? url : nil
+    }
+
+    /// Where a new audiobook for the reading goes, named after its title. Kept beside the
+    /// reading in Application Support, which is never synced to iCloud.
+    func newAudiobookURL(for id: UUID) -> URL {
+        let title = reading(id)?.title ?? "Audiobook"
+        let name = String(title.map { "/:\\".contains($0) ? "-" : $0 }.prefix(120)).trimmingCharacters(in: .whitespaces)
+        return folder.appending(path: "\(id.uuidString)/\(name.isEmpty ? "Audiobook" : name).m4b")
+    }
+
+    /// Remembers a finished audiobook, removing the previous one if its name differed.
+    func recordAudiobook(_ id: UUID, at url: URL, signature: String) {
+        if let old = audiobookURL(for: id), old.standardizedFileURL != url.standardizedFileURL {
+            try? FileManager.default.removeItem(at: old)
+        }
+        update(id) {
+            $0.audiobookFileName = url.lastPathComponent
+            $0.audiobookSignature = signature
+        }
     }
 
     /// The PDF where it was added from if it is still there, otherwise the app's own copy.

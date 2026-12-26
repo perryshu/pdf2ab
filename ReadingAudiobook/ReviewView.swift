@@ -7,6 +7,7 @@ struct ReviewView: View {
     @Environment(Library.self) private var library
     let readingID: UUID
     var onClose: () -> Void
+    var onCreate: () -> Void
 
     @AppStorage("showsPDF") private var showsPDF = true
     @State private var selection: UUID?
@@ -43,6 +44,14 @@ struct ReviewView: View {
                         Label("Show PDF", systemImage: "sidebar.left")
                     }
                     .help(showsPDF ? "Hide the PDF" : "Show the PDF")
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button(action: onCreate) {
+                        Label("Create Audiobook", systemImage: "waveform")
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .help("Turn this reading into an audiobook")
                 }
             }
         }
