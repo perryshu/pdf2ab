@@ -336,6 +336,37 @@ private func spoken(_ blocks: [Block]) -> String {
         #expect(spoken(result).components(separatedBy: sentence).count == 29)
     }
 
+    /// A scan's heading sized close to the body, with no gap before the indented first line
+    /// of the next paragraph, is still its own heading.
+    @Test func closeSizedHeadingAboveIndentedParagraphIsSplitOff() async throws {
+        let before = [
+            "examine these four themes in the Primary History and how they are interpreted",
+            "in the New Testament, which is the subject of the remainder of this paper.",
+        ]
+        let after = [
+            "Genesis sometimes uses the metaphor of seed for human offspring. Fundamental",
+            "to that metaphor is the notion of reproduction after its kind, so that just as",
+            "the seed of plants and trees produce according to their kind, human seed grows.",
+        ]
+        var runs = TestPDF.lines(before, top: 700)
+        runs.append(TextRun(text: "First Motif: The People of God's Kingdom", x: 72, y: 670, size: 12))
+        runs += TestPDF.lines(after, top: 657)
+        runs[runs.count - 3].x = 84
+        let result = try await blocks(try TestPDF.make([runs], name: "close-heading"))
+        #expect(result.map(\.text).contains("First Motif: The People of God's Kingdom"))
+        #expect(result.first { $0.text.hasPrefix("First Motif") }?.kind == .heading)
+        #expect(result.contains { $0.text.hasPrefix("Genesis sometimes") && $0.kind == .paragraph })
+    }
+
+    /// Only lines with every main word capitalized count as title case.
+    @Test func titleCaseIsRecognized() {
+        #expect(Cleaner.isTitleCase("First Motif: The People of God's Kingdom"))
+        #expect(Cleaner.isTitleCase("Reformed Theological Seminary and Regent College"))
+        #expect(!Cleaner.isTitleCase("the remainder of the paper I will examine"))
+        #expect(!Cleaner.isTitleCase("Genesis sometimes uses the metaphor"))
+        #expect(!Cleaner.isTitleCase("Amen"))
+    }
+
     /// OCR text layers vary sizes line to line; a sentence running on is the same block.
     @Test func sizeJitterInsideASentenceStaysOneBlock() async throws {
         let page = [

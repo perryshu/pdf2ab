@@ -560,10 +560,30 @@ enum Cleaner {
         if entry.isHeadingSize { return false }
 
         let endsSentence = endsWithTerminalPunctuation(prior.text)
-        let indented = line.bounds.minX - prior.bounds.minX > size
+        // Scanned text layers measure sizes generously, so a first-line indent can be less
+        // than one size.
+        let indented = line.bounds.minX - prior.bounds.minX > size * 0.6
         let priorIsShort = prior.bounds.maxX < entry.columnRight - size * 2
         if endsSentence && (indented || priorIsShort) { return true }
+        // A short line that does not end a sentence, then an indented full line: a heading
+        // above the first line of a paragraph. Centred lines are short on both sides.
+        if priorIsShort && indented && line.bounds.maxX >= entry.columnRight - size * 2 { return true }
         return false
+    }
+
+    private static let minorWords: Set<String> = [
+        "a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "into", "of", "on", "or", "the", "to", "with",
+    ]
+
+    /// "The People of God's Kingdom": every word capitalized except short joining words.
+    static func isTitleCase(_ text: String) -> Bool {
+        let words = text.split(whereSeparator: \.isWhitespace)
+            .map { $0.trimmingCharacters(in: .punctuationCharacters) }
+            .filter { !$0.isEmpty }
+        guard words.count >= 2, words.first?.first?.isUppercase == true else { return false }
+        return words.allSatisfy { word in
+            word.first?.isUppercase == true || minorWords.contains(word.lowercased())
+        }
     }
 
     static func endsWithTerminalPunctuation(_ text: String) -> Bool {
@@ -611,7 +631,11 @@ enum Cleaner {
             // OCR text layers can size a whole body paragraph larger; headings are short and
             // never start mid-sentence.
             let headingShape = wordCount <= 30 && !(text.first?.isLowercase ?? false)
-            if (fontSize >= bodySize * 1.15 && headingShape)
+            // A lone line in title case without a full stop is a heading even when a scan's
+            // text layer sizes it like the body, or a little smaller.
+            let titleLine = lines.count == 1 && wordCount <= 12 && fontSize >= bodySize * 0.8
+                && !endsWithTerminalPunctuation(text) && isTitleCase(text)
+            if (fontSize >= bodySize * 1.15 && headingShape) || titleLine
                 || (allBold && !bodyIsBold && wordCount <= 15 && lines.count <= 2)
             {
                 kind = page.index == 0 && fontSize >= bodySize * 1.4 ? .title : .heading

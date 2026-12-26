@@ -189,7 +189,9 @@ struct ReviewView: View {
 
     private func select(_ block: Block, movingPDF: Bool) {
         selection = block.id
-        pdfFocus = PDFFocus(page: block.page, rect: block.bounds, movesView: movingPDF)
+        // Added text has no place on the PDF; it borrows the position of the block above it
+        // only to sort, so outlining that would point at the wrong text.
+        pdfFocus = PDFFocus(page: block.page, rect: block.addedByUser ? nil : block.bounds, movesView: movingPDF)
     }
 
     /// A click on the PDF selects the smallest block under it, including the part of a
@@ -471,7 +473,7 @@ private struct BlockRow: View {
                 }
             }
         } label: {
-            Text(block.addedByUser ? "Added by you · \(block.kind.label)" : block.kind.label)
+            Text(block.addedByUser ? "Added by you, not in the PDF · \(block.kind.label)" : block.kind.label)
                 .font(.caption)
         }
         .menuStyle(.button)

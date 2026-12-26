@@ -152,4 +152,19 @@ private func temporaryFolder() -> URL {
         #expect(abs(duration - (4 + 0.8 + 1.5 + 0.8 + 0.6)) < 0.2)
         #expect(!FileManager.default.fileExists(atPath: folder.appending(path: "partial-audiobook.m4b").path))
     }
+
+    /// An author line under the title, or "Chapter 1" under "Part One", joins that chapter
+    /// instead of making a chapter with nothing in it.
+    @Test func headingStraightAfterAChapterStartJoinsIt() {
+        var book = reading([
+            block("The Kingdom", kind: .title),
+            block("Bruce Waltke", kind: .heading),
+            block("Some opening words."),
+            block("First Motif", page: 1, kind: .heading),
+            block("More words.", page: 1),
+        ])
+        #expect(book.chapterMarks.map { $0.title } == ["The Kingdom", "First Motif"])
+        book.setChapterStart(true, block: book.blocks[1].id)
+        #expect(book.chapterMarks.map { $0.title } == ["The Kingdom", "Bruce Waltke", "First Motif"])
+    }
 }

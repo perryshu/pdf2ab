@@ -152,7 +152,14 @@ struct Reading: Codable, Identifiable, Sendable {
     var chapterMarks: [ChapterMark] {
         let spoken = spokenBlocks
         guard let first = spoken.first?.block else { return [] }
-        let marked = spoken.enumerated().filter { $0.element.block.startsChapter }
+        let starts = Set(spoken.indices.filter { spoken[$0].block.startsChapter })
+        // Headings straight after another chapter start, such as an author line under the
+        // title or "Chapter 1" under "Part One", join that chapter. Chapters the person
+        // marked always count.
+        let marked = spoken.enumerated().filter { item in
+            starts.contains(item.offset)
+                && (item.element.block.chapterStart == true || !starts.contains(item.offset - 1))
+        }
         if marked.contains(where: { $0.offset > 0 }) {
             var marks = marked.map { item in
                 ChapterMark(
