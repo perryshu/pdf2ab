@@ -15,6 +15,7 @@ struct ReviewView: View {
     @State private var scrollTarget: UUID?
     @State private var pdfFocus: PDFFocus?
     @State private var pdfControls = PDFControls()
+    @State private var wordLookup: Task<Void, Never>?
     @State private var editing: UUID?
     @State private var draft = ""
     @State private var checksExpanded = true
@@ -208,6 +209,7 @@ struct ReviewView: View {
                 library.addToDictionary(words)
                 library.recheck(readingID, page: block.page)
             },
+            onShowWord: { word, occurrence in showWord(word, occurrence: occurrence, in: block) },
             onReplaceWord: { range, word in
                 let text = block.currentText as NSString
                 guard NSMaxRange(range) <= text.length else { return }
@@ -284,9 +286,23 @@ struct ReviewView: View {
         if let block {
             select(block, movingPDF: true)
             scrollTarget = block.id
+            if let word = item.word { showWord(word, occurrence: 0, in: block) }
         } else if let page = item.page {
             // A page with no text at all, such as an unreadable scan.
             pdfFocus = PDFFocus(page: page, rect: nil, movesView: true)
+        }
+    }
+
+    /// Outlines one word on the PDF. Finding it on a scanned page reads the area again, so it
+    /// happens in the background and a newer request replaces an older one.
+    private func showWord(_ word: String, occurrence: Int, in block: Block) {
+        guard !block.addedByUser else { return }
+        let url = library.pdfURL(for: readingID)
+        wordLookup?.cancel()
+        wordLookup = Task {
+            let found = await PDFExtractor.locateWord(word, occurrence: occurrence, in: block.regions, of: url)
+            guard let found, !Task.isCancelled, selection == block.id else { return }
+            pdfFocus = PDFFocus(page: found.page, rect: found.bounds, movesView: true)
         }
     }
 
@@ -425,6 +441,8 @@ private struct BlockRow: View {
     var onSetChapterStart: (Bool) -> Void
     var onRenameChapter: () -> Void
     var onAddToDictionary: ([String]) -> Void
+    /// Outlines a word on the PDF: the word, and which copy of it in the block, from 0.
+    var onShowWord: (String, Int) -> Void
     var onReplaceWord: (NSRange, String) -> Void
     var onEditDictionary: () -> Void
     var onToggleRemoved: () -> Void
@@ -643,6 +661,9 @@ private struct BlockRow: View {
                 inSpellDocumentWithTag: 0) ?? []
         wordDraft = word
         wordEdit = WordEdit(range: range, word: word, rect: rect, guesses: Array(guesses.prefix(5)))
+        onSelect()
+        let earlier = PDFExtractor.wholeWordRanges(of: word, in: block.currentText).filter { $0.location < range.location }
+        onShowWord(word, earlier.count)
     }
 
     private func wordEditor(_ edit: WordEdit) -> some View {

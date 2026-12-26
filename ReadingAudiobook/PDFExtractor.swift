@@ -467,6 +467,94 @@ enum PDFExtractor {
         return lines
     }
 
+    // MARK: - Finding a word
+
+    /// Where the `occurrence`-th copy of a word in a block is printed, counting from 0 in
+    /// reading order, so the PDF can point at it. From the text layer when the page has one;
+    /// otherwise the block's area is read again, as only whole lines were kept from the first read.
+    static func locateWord(
+        _ word: String, occurrence: Int, in regions: [Block.Region], of url: URL
+    ) async -> Block.Region? {
+        guard let document = PDFDocument(url: url) else { return nil }
+        var found: [Block.Region] = []
+        for region in regions {
+            guard let page = document.page(at: region.page) else { continue }
+            for bounds in textLayerMatches(of: word, on: page, within: region.bounds) {
+                found.append(Block.Region(page: region.page, bounds: bounds))
+            }
+        }
+        if found.isEmpty {
+            for region in regions {
+                guard let page = document.page(at: region.page) else { continue }
+                for bounds in await scannedMatches(of: word, on: page, within: region.bounds) {
+                    found.append(Block.Region(page: region.page, bounds: bounds))
+                }
+            }
+        }
+        guard !found.isEmpty else { return nil }
+        return found[min(occurrence, found.count - 1)]
+    }
+
+    /// Ranges of a word in text that are not part of a longer word.
+    static func wholeWordRanges(of word: String, in text: String) -> [NSRange] {
+        let pattern = "(?<![\\p{L}'’])" + NSRegularExpression.escapedPattern(for: word) + "(?![\\p{L}])"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        return regex.matches(in: text, range: NSRange(location: 0, length: (text as NSString).length)).map(\.range)
+    }
+
+    private static func textLayerMatches(of word: String, on page: PDFPage, within area: CGRect) -> [CGRect] {
+        guard let text = page.string else { return [] }
+        let area = area.insetBy(dx: -4, dy: -4)
+        return wholeWordRanges(of: word, in: text).compactMap { range in
+            guard let bounds = page.selection(for: range)?.bounds(for: page),
+                area.contains(CGPoint(x: bounds.midX, y: bounds.midY))
+            else { return nil }
+            return bounds
+        }
+    }
+
+    private static func scannedMatches(of word: String, on page: PDFPage, within area: CGRect) async -> [CGRect] {
+        guard page.rotation % 360 == 0, let (pageRect, image) = renderForOCR(page) else { return [] }
+        let box = page.bounds(for: .mediaBox)
+        // Vision measures from the image corner; blocks are in page space.
+        let local = area.offsetBy(dx: -box.minX, dy: -box.minY).insetBy(dx: -6, dy: -6).intersection(pageRect)
+        let scale = Double(image.width) / pageRect.width
+        let pixels = CGRect(
+            x: local.minX * scale, y: (pageRect.height - local.maxY) * scale, width: local.width * scale,
+            height: local.height * scale
+        ).integral
+        guard !local.isEmpty, let crop = image.cropping(to: pixels) else { return [] }
+        var request = RecognizeDocumentsRequest()
+        request.textRecognitionOptions.recognitionLanguages = [Locale.Language(identifier: "en-US")]
+        request.textRecognitionOptions.useLanguageCorrection = true
+        guard let observations = try? await request.perform(on: crop) else { return [] }
+
+        // Top of the area first, so copies are counted in reading order.
+        let lines = observations.flatMap(\.document.text.lines).sorted {
+            $0.boundingBox.origin.y > $1.boundingBox.origin.y
+        }
+        // The same misreading usually comes back; if not, the word closest in spelling.
+        var exact: [CGRect] = []
+        var closest: (distance: Int, bounds: CGRect)?
+        for line in lines {
+            guard let candidate = line.topCandidates(1).first else { continue }
+            let string = candidate.string
+            string.enumerateSubstrings(in: string.startIndex..., options: .byWords) { token, range, _, _ in
+                guard let token, let rectangle = candidate.boundingBox(for: range) else { return }
+                let found = rectangle.boundingBox.toImageCoordinates(local.size, origin: .lowerLeft)
+                let bounds = found.offsetBy(dx: local.minX + box.minX, dy: local.minY + box.minY)
+                if token == word {
+                    exact.append(bounds)
+                } else {
+                    let distance = Quality.editDistance(Array(token.lowercased()), Array(word.lowercased()))
+                    if distance <= 2, distance < (closest?.distance ?? .max) { closest = (distance, bounds) }
+                }
+            }
+        }
+        if !exact.isEmpty { return exact }
+        return closest.map { [$0.bounds] } ?? []
+    }
+
     // MARK: - Text Vision did not read
 
     /// Bands of printed text on the page image that no recognized line covers, in page points.
