@@ -183,6 +183,14 @@ struct ReviewView: View {
                 library.addToDictionary(words)
                 library.recheck(readingID, page: block.page)
             },
+            onReplaceWord: { range, word in
+                let text = block.currentText as NSString
+                guard NSMaxRange(range) <= text.length else { return }
+                library.update(readingID) {
+                    $0.setText(text.replacingCharacters(in: range, with: word), block: block.id)
+                }
+                library.recheck(readingID, page: block.page)
+            },
             onEditDictionary: { editingDictionary = true },
             onToggleRemoved: {
                 library.update(readingID) { $0.setRemoved(!block.isRemoved, block: block.id) }
@@ -374,6 +382,7 @@ private struct BlockRow: View {
     var onSetChapterStart: (Bool) -> Void
     var onRenameChapter: () -> Void
     var onAddToDictionary: ([String]) -> Void
+    var onReplaceWord: (NSRange, String) -> Void
     var onEditDictionary: () -> Void
     var onToggleRemoved: () -> Void
     var onEdit: () -> Void
@@ -384,7 +393,18 @@ private struct BlockRow: View {
     var onCommit: () -> Void
     var onCancel: () -> Void
 
-    @FocusState private var editorFocused: Bool
+    @State private var wordEdit: WordEdit?
+    @State private var wordDraft = ""
+
+    /// One word being changed on its own, from a click or right-click.
+    private struct WordEdit: Identifiable {
+        let id = UUID()
+        var range: NSRange
+        var word: String
+        /// Where the word sits in the text, for pointing the popover at it.
+        var rect: CGRect
+        var guesses: [String]
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -428,15 +448,12 @@ private struct BlockRow: View {
 
             if isEditing {
                 // Grows with the text so a whole paragraph is visible while editing.
-                TextField("Type the text to read aloud", text: $draft, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .font(font)
-                    .lineLimit(2...30)
-                    .focused($editorFocused)
-                    .onSubmit(onCommit)
-                    .padding(6)
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor))
-                    .onAppear { editorFocused = true }
+                BlockEditor(
+                    text: $draft, font: nsFont, knownWords: knownWords, onCommit: onCommit, onCancel: onCancel,
+                    onAddToDictionary: { onAddToDictionary([$0]) }
+                )
+                .padding(6)
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor))
                 HStack {
                     Button("Cancel", action: onCancel)
                         .keyboardShortcut(.cancelAction)
@@ -447,10 +464,19 @@ private struct BlockRow: View {
                         .foregroundStyle(.secondary)
                 }
             } else {
-                Text(displayText)
-                    .font(font)
-                    .foregroundStyle(block.isRemoved ? .tertiary : .primary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                BlockText(
+                    text: block.currentText.isEmpty ? "(empty)" : block.currentText, font: nsFont,
+                    color: block.isRemoved ? .tertiaryLabelColor : .labelColor, underlined: underlinedRanges,
+                    knownWords: knownWords, onClick: onSelect, onDoubleClick: onEdit,
+                    onEditWord: { range, rect in startWordEdit(range, rect) },
+                    onReplaceWord: onReplaceWord, onAddToDictionary: { onAddToDictionary([$0]) }
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .popover(
+                    item: $wordEdit, attachmentAnchor: .rect(.rect(wordEdit?.rect ?? .zero)), arrowEdge: .bottom
+                ) { edit in
+                    wordEditor(edit)
+                }
             }
 
             if isSelected && !isEditing {
@@ -549,27 +575,77 @@ private struct BlockRow: View {
         return block.kind.label
     }
 
-    private var font: Font {
+    private var underlinedRanges: [NSRange] {
+        guard underlinesUnknownWords, !block.isRemoved, !block.currentText.isEmpty else { return [] }
+        return Quality.unknownWordRanges(in: block.currentText, known: knownWords)
+    }
+
+    private var nsFont: NSFont {
+        let manager = NSFontManager.shared
         switch block.kind {
-        case .title: return .title2.bold()
-        case .heading: return .title3.bold()
-        case .quote: return .body.italic()
-        case .paragraph, .listItem: return .body
+        case .title: return manager.convert(.preferredFont(forTextStyle: .title2), toHaveTrait: .boldFontMask)
+        case .heading: return manager.convert(.preferredFont(forTextStyle: .title3), toHaveTrait: .boldFontMask)
+        case .quote: return manager.convert(.preferredFont(forTextStyle: .body), toHaveTrait: .italicFontMask)
+        case .paragraph, .listItem: return .preferredFont(forTextStyle: .body)
         }
     }
 
-    private var displayText: AttributedString {
-        let text = block.currentText
-        if text.isEmpty { return AttributedString("(empty)") }
-        var attributed = AttributedString(text)
-        guard underlinesUnknownWords, !block.isRemoved else { return attributed }
-        for range in Quality.unknownWordRanges(in: text, known: knownWords) {
-            guard let stringRange = Range(range, in: text),
-                let attributedRange = Range(stringRange, in: attributed)
-            else { continue }
-            attributed[attributedRange].underlineStyle = Text.LineStyle(pattern: .solid, color: .red)
+    private func startWordEdit(_ range: NSRange, _ rect: CGRect) {
+        let text = block.currentText as NSString
+        guard NSMaxRange(range) <= text.length else { return }
+        let word = text.substring(with: range)
+        let guesses =
+            NSSpellChecker.shared.guesses(
+                forWordRange: NSRange(location: 0, length: (word as NSString).length), in: word, language: "en",
+                inSpellDocumentWithTag: 0) ?? []
+        wordDraft = word
+        wordEdit = WordEdit(range: range, word: word, rect: rect, guesses: Array(guesses.prefix(5)))
+    }
+
+    private func wordEditor(_ edit: WordEdit) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Change “\(edit.word)” to:")
+                .font(.headline)
+            TextField("Word", text: $wordDraft)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { applyWordEdit(edit) }
+            if !edit.guesses.isEmpty {
+                Text("Suggestions")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(edit.guesses, id: \.self) { guess in
+                        Button(guess) {
+                            wordDraft = guess
+                            applyWordEdit(edit)
+                        }
+                        .buttonStyle(.link)
+                    }
+                }
+            }
+            HStack {
+                Button("Add to Dictionary") {
+                    onAddToDictionary([edit.word])
+                    wordEdit = nil
+                }
+                .help("“\(edit.word)” is spelled right; stop underlining it")
+                Spacer()
+                Button("Cancel") { wordEdit = nil }
+                    .keyboardShortcut(.cancelAction)
+                Button("Change") { applyWordEdit(edit) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(wordDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
         }
-        return attributed
+        .padding(16)
+        .frame(width: 300)
+    }
+
+    private func applyWordEdit(_ edit: WordEdit) {
+        let word = wordDraft.trimmingCharacters(in: .whitespaces)
+        wordEdit = nil
+        guard !word.isEmpty, word != edit.word else { return }
+        onReplaceWord(edit.range, word)
     }
 }
 
