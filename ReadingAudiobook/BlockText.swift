@@ -10,6 +10,9 @@ struct BlockText: NSViewRepresentable {
     let color: NSColor
     /// Words to underline in red, in UTF-16 offsets.
     let underlined: [NSRange]
+    /// Matches from the find bar, shaded, and the one being shown, shaded more strongly.
+    var found: [NSRange] = []
+    var currentFound: NSRange?
     let knownWords: Set<String>
     var onClick: () -> Void
     var onDoubleClick: () -> Void
@@ -39,6 +42,13 @@ struct BlockText: NSViewRepresentable {
         for range in underlined where NSMaxRange(range) <= attributed.length {
             attributed.addAttributes(
                 [.underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: NSColor.systemRed], range: range)
+        }
+        for range in found where NSMaxRange(range) <= attributed.length {
+            attributed.addAttribute(.backgroundColor, value: NSColor.systemYellow.withAlphaComponent(0.3), range: range)
+        }
+        if let range = currentFound, NSMaxRange(range) <= attributed.length {
+            // Black stays readable on the bright yellow in dark mode too.
+            attributed.addAttributes([.backgroundColor: NSColor.findHighlightColor, .foregroundColor: NSColor.black], range: range)
         }
         if view.attributedString() != attributed {
             view.textStorage?.setAttributedString(attributed)

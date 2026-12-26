@@ -28,6 +28,11 @@ struct ReviewView: View {
     @State private var editingDictionary = false
     /// False until the saved position is back, so the PDF's first layout does not overwrite it.
     @State private var positionRestored = false
+    @State private var showsFind = false
+    @State private var findQuery = ""
+    @State private var findMatches: [Find.Match] = []
+    @State private var findIndex: Int?
+    @FocusState private var findFocused: Bool
 
     var body: some View {
         if let reading = library.reading(readingID) {
@@ -56,6 +61,11 @@ struct ReviewView: View {
             .onChange(of: pdfControls.scale) { savePosition() }
             .onChange(of: pdfControls.fitsWidth) { savePosition() }
             .onDisappear { savePosition() }
+            .onChange(of: findQuery) {
+                refreshFind(reading)
+                goToMatch(0, in: reading)
+            }
+            .onChange(of: reading.blocks) { refreshFind(reading) }
             .sheet(isPresented: $editingDictionary) { DictionaryView() }
             .alert(
                 "Rename Chapter",
@@ -81,6 +91,18 @@ struct ReviewView: View {
                         Label("Library", systemImage: "chevron.left")
                     }
                     .help("Back to your readings")
+                }
+                ToolbarItem {
+                    Button {
+                        showsFind = true
+                        refreshFind(reading)
+                        // Once the bar is on screen, or the focus has nowhere to go.
+                        Task { findFocused = true }
+                    } label: {
+                        Label("Find", systemImage: "magnifyingglass")
+                    }
+                    .keyboardShortcut("f")
+                    .help("Find words in the text (⌘F)")
                 }
                 ToolbarItem {
                     Toggle(isOn: $showsPDF) {
@@ -115,6 +137,19 @@ struct ReviewView: View {
 
     private func textPane(_ reading: Reading) -> some View {
         VStack(spacing: 0) {
+            if showsFind {
+                FindBar(
+                    query: $findQuery, isFocused: $findFocused, count: findMatches.count, current: findIndex,
+                    currentIsLeftOut: currentMatchIsLeftOut(reading),
+                    onNext: { goToMatch((findIndex ?? -1) + 1, in: reading) },
+                    onPrevious: { goToMatch((findIndex ?? 0) - 1, in: reading) },
+                    onClose: {
+                        showsFind = false
+                        findIndex = nil
+                        refreshFind(reading)
+                    })
+                Divider()
+            }
             ChecksPanel(
                 items: checkItems(reading), isExpanded: $checksExpanded, showsIgnored: $showsIgnored,
                 onShow: { show($0, in: reading) },
@@ -170,13 +205,18 @@ struct ReviewView: View {
         let chapters = Dictionary(
             marks.enumerated().map { ($0.element.blockID, ChapterBadge(number: $0.offset + 1, mark: $0.element)) },
             uniquingKeysWith: { first, _ in first })
+        let found = Dictionary(grouping: findMatches, by: \.blockID).mapValues { $0.map(\.range) }
+        let current = findIndex.flatMap { findMatches.indices.contains($0) ? findMatches[$0] : nil }
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4, pinnedViews: [.sectionHeaders]) {
                     ForEach(byPage.keys.sorted(), id: \.self) { page in
                         Section {
                             ForEach(byPage[page] ?? []) { block in
-                                row(block, underlined: underlined.contains(page), chapter: chapters[block.id])
+                                row(
+                                    block, underlined: underlined.contains(page), chapter: chapters[block.id],
+                                    found: found[block.id] ?? [],
+                                    currentFound: current?.blockID == block.id ? current?.range : nil)
                                     .id(block.id)
                             }
                         } header: {
@@ -219,10 +259,13 @@ struct ReviewView: View {
         .background(.bar)
     }
 
-    private func row(_ block: Block, underlined: Bool, chapter: ChapterBadge?) -> some View {
+    private func row(
+        _ block: Block, underlined: Bool, chapter: ChapterBadge?, found: [NSRange], currentFound: NSRange?
+    ) -> some View {
         BlockRow(
             block: block, isSelected: selection == block.id, isEditing: editing == block.id, draft: $draft,
             underlinesUnknownWords: underlined, knownWords: library.dictionary, chapter: chapter,
+            found: found, currentFound: currentFound,
             onSelect: { select(block, movingPDF: true) },
             onSetKind: { kind in change("Change Type") { library.update(readingID) { $0.setKind(kind, block: block.id) } } },
             onSetChapterStart: { starts in
@@ -377,6 +420,40 @@ struct ReviewView: View {
         }
     }
 
+    /// Finds the text again after the search or the reading changes; nothing while the bar is closed.
+    private func refreshFind(_ reading: Reading) {
+        findMatches = showsFind ? Find.matches(of: findQuery, in: reading.blocks) : []
+        if let index = findIndex, !findMatches.indices.contains(index) { findIndex = nil }
+    }
+
+    private func currentMatchIsLeftOut(_ reading: Reading) -> Bool {
+        guard let index = findIndex, findMatches.indices.contains(index) else { return false }
+        return reading.blocks.first { $0.id == findMatches[index].blockID }?.isRemoved ?? false
+    }
+
+    /// Shows a match from the find bar, wrapping around at either end. A single word is
+    /// outlined on the PDF itself; for a phrase, its block is.
+    private func goToMatch(_ index: Int, in reading: Reading) {
+        guard !findMatches.isEmpty else {
+            findIndex = nil
+            return
+        }
+        let index = (index % findMatches.count + findMatches.count) % findMatches.count
+        findIndex = index
+        let match = findMatches[index]
+        guard let block = reading.blocks.first(where: { $0.id == match.blockID }) else { return }
+        select(block, movingPDF: true)
+        scrollTarget = block.id
+        let text = block.currentText
+        guard NSMaxRange(match.range) <= (text as NSString).length else { return }
+        let word = (text as NSString).substring(with: match.range)
+        // Part of a longer word, such as "art" in "earth", cannot be found as a word on the PDF.
+        guard !word.contains(where: \.isWhitespace),
+            let occurrence = PDFExtractor.wholeWordRanges(of: word, in: text).firstIndex(of: match.range)
+        else { return }
+        showWord(word, occurrence: occurrence, in: block)
+    }
+
     /// Makes a change that ⌘Z and the Edit menu can undo.
     @discardableResult
     private func change<Result>(_ name: String, from before: Reading? = nil, _ body: () -> Result) -> Result {
@@ -518,6 +595,8 @@ private struct BlockRow: View {
     let underlinesUnknownWords: Bool
     let knownWords: Set<String>
     let chapter: ChapterBadge?
+    let found: [NSRange]
+    let currentFound: NSRange?
     var onSelect: () -> Void
     var onSetKind: (Block.Kind) -> Void
     var onSetChapterStart: (Bool) -> Void
@@ -610,6 +689,7 @@ private struct BlockRow: View {
                 BlockText(
                     text: block.currentText.isEmpty ? "(empty)" : block.currentText, font: nsFont,
                     color: block.isRemoved ? .tertiaryLabelColor : .labelColor, underlined: underlinedRanges,
+                    found: found, currentFound: currentFound,
                     knownWords: knownWords, onClick: onSelect, onDoubleClick: onEdit,
                     onEditWord: { range, rect in startWordEdit(range, rect) },
                     onReplaceWord: onReplaceWord, onAddToDictionary: { onAddToDictionary([$0]) }
