@@ -97,12 +97,16 @@ enum Quality {
     }
 
     /// Ranges of the lowercase words neither the spell checker nor the person's dictionary
-    /// knows, in UTF-16 offsets.
-    @MainActor static func unknownWordRanges(in text: String, known: Set<String> = []) -> [NSRange] {
+    /// knows, in UTF-16 offsets. Capitalized words too when asked, for underlining only:
+    /// counted, they would make names look like damage.
+    @MainActor static func unknownWordRanges(
+        in text: String, known: Set<String> = [], includingCapitalized: Bool = false
+    ) -> [NSRange] {
         let string = text as NSString
         return misspelledRanges(in: text).filter { range in
             let word = string.substring(with: range)
-            return isCheckable(word) && !known.contains(word.lowercased())
+            let checkable = includingCapitalized ? isWord(word) : isCheckable(word)
+            return checkable && !known.contains(word.lowercased())
         }
     }
 
@@ -201,7 +205,11 @@ enum Quality {
     }
 
     private static func isCheckable(_ word: String) -> Bool {
-        word.count >= 2 && word.first?.isLowercase == true && word.allSatisfy { $0.isLetter || $0 == "'" || $0 == "’" }
+        word.first?.isLowercase == true && isWord(word)
+    }
+
+    private static func isWord(_ word: String) -> Bool {
+        word.count >= 2 && word.first?.isLetter == true && word.allSatisfy { $0.isLetter || $0 == "'" || $0 == "’" }
     }
 
     /// A scanned line Vision was unsure of that also reads as nonsense. Confidence alone is low

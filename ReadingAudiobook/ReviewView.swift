@@ -14,6 +14,7 @@ struct ReviewView: View {
     /// Set to scroll the text to a block; cleared once done.
     @State private var scrollTarget: UUID?
     @State private var pdfFocus: PDFFocus?
+    @State private var pdfControls = PDFControls()
     @State private var editing: UUID?
     @State private var draft = ""
     @State private var checksExpanded = true
@@ -26,8 +27,13 @@ struct ReviewView: View {
         if let reading = library.reading(readingID) {
             HSplitView {
                 if showsPDF {
-                    PDFPane(url: library.pdfURL(for: readingID), focus: pdfFocus) { page, point in
-                        selectBlock(at: point, onPage: page, in: reading)
+                    VStack(spacing: 0) {
+                        PDFPane(url: library.pdfURL(for: readingID), focus: pdfFocus, controls: pdfControls) {
+                            page, point in
+                            selectBlock(at: point, onPage: page, in: reading)
+                        }
+                        Divider()
+                        PDFControlBar(controls: pdfControls)
                     }
                     .frame(minWidth: 320, idealWidth: 560)
                 }
@@ -557,7 +563,7 @@ private struct BlockRow: View {
     private var unknownWords: [String] {
         let text = block.currentText as NSString
         var seen = Set<String>()
-        return Quality.unknownWordRanges(in: block.currentText, known: knownWords)
+        return Quality.unknownWordRanges(in: block.currentText, known: knownWords, includingCapitalized: true)
             .map { text.substring(with: $0) }
             .filter { seen.insert($0.lowercased()).inserted }
     }
@@ -614,7 +620,7 @@ private struct BlockRow: View {
 
     private var underlinedRanges: [NSRange] {
         guard underlinesUnknownWords, !block.isRemoved, !block.currentText.isEmpty else { return [] }
-        return Quality.unknownWordRanges(in: block.currentText, known: knownWords)
+        return Quality.unknownWordRanges(in: block.currentText, known: knownWords, includingCapitalized: true)
     }
 
     private var nsFont: NSFont {
@@ -703,17 +709,93 @@ struct PDFFocus: Equatable {
     }
 }
 
+/// The page showing and the zoom, shared between the PDF and the bar below it.
+@MainActor @Observable final class PDFControls {
+    @ObservationIgnored weak var view: PDFView?
+    var page = 0
+    var pageCount = 0
+    var fitsWidth = true
+
+    func update() {
+        guard let view, let document = view.document else { return }
+        pageCount = document.pageCount
+        if let current = view.currentPage { page = document.index(for: current) }
+        fitsWidth = view.autoScales
+    }
+
+    func go(toPage index: Int) {
+        guard let view, let page = view.document?.page(at: min(max(index, 0), pageCount - 1)) else { return }
+        view.go(to: page)
+    }
+
+    func zoomIn() { view?.zoomIn(nil) }
+    func zoomOut() { view?.zoomOut(nil) }
+    func fitWidth() { view?.autoScales = true; update() }
+}
+
+private struct PDFControlBar: View {
+    let controls: PDFControls
+    @State private var pageText = ""
+    @FocusState private var typingPage: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button { controls.go(toPage: controls.page - 1) } label: { Image(systemName: "chevron.up") }
+                .disabled(controls.page == 0)
+                .help("Previous page")
+            Button { controls.go(toPage: controls.page + 1) } label: { Image(systemName: "chevron.down") }
+                .disabled(controls.page >= controls.pageCount - 1)
+                .help("Next page")
+            Text("Page")
+            TextField("", text: $pageText)
+                .frame(width: 40)
+                .multilineTextAlignment(.center)
+                .focused($typingPage)
+                .onSubmit {
+                    if let number = Int(pageText.trimmingCharacters(in: .whitespaces)) {
+                        controls.go(toPage: number - 1)
+                    }
+                    pageText = "\(controls.page + 1)"
+                }
+                .help("Type a page number and press Return")
+            Text("of \(controls.pageCount)")
+            Spacer()
+            Button(action: controls.zoomOut) { Image(systemName: "minus.magnifyingglass") }
+                .keyboardShortcut("-")
+                .help("Zoom out (⌘−)")
+            Button("Fit", action: controls.fitWidth)
+                .keyboardShortcut("0")
+                .disabled(controls.fitsWidth)
+                .help("Fit the page to the width (⌘0)")
+            Button(action: controls.zoomIn) { Image(systemName: "plus.magnifyingglass") }
+                .keyboardShortcut("=")
+                .help("Zoom in (⌘+)")
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .onAppear { pageText = "\(controls.page + 1)" }
+        .onChange(of: controls.page) { _, page in
+            if !typingPage { pageText = "\(page + 1)" }
+        }
+    }
+}
+
 private struct PDFPane: NSViewRepresentable {
     let url: URL
     let focus: PDFFocus?
+    let controls: PDFControls
     var onClick: (_ page: Int, _ point: CGPoint) -> Void
 
     final class Coordinator: NSObject, PDFViewDelegate {
         var lastFocus: PDFFocus?
         var highlight: PDFAnnotation?
+        var observers: [NSObjectProtocol] = []
 
         // Links in readings would open a web browser; documents stay on the Mac.
         func pdfViewWillClick(onLink sender: PDFView, with url: URL) {}
+
+        deinit { observers.forEach(NotificationCenter.default.removeObserver) }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -725,6 +807,14 @@ private struct PDFPane: NSViewRepresentable {
         view.autoScales = true
         view.displayMode = .singlePageContinuous
         view.displaysPageBreaks = true
+        controls.view = view
+        let controls = controls
+        context.coordinator.observers = [Notification.Name.PDFViewPageChanged, .PDFViewScaleChanged].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: view, queue: .main) { _ in
+                MainActor.assumeIsolated { controls.update() }
+            }
+        }
+        controls.update()
         return view
     }
 
