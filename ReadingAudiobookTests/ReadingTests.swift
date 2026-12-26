@@ -229,4 +229,23 @@ private func makeReading() -> Reading {
         #expect(ReviewPosition.load(for: first, from: defaults) == nil)
         #expect(ReviewPosition.load(for: second, from: defaults) == fitted)
     }
+
+    @Test func theNextThingToCheckTakesThePlaceOfTheOneDealtWith() {
+        func item(_ word: String) -> Reading.CheckItem {
+            Reading.CheckItem(id: .word(word), message: word, blockID: nil, page: 0, isIgnored: false, word: word)
+        }
+        let before: [Reading.CheckItem.Source] = [.word("a"), .word("b"), .word("c"), .word("d")]
+        func next(after word: String, now: [String]) -> Reading.CheckItem.Source? {
+            Reading.CheckItem.next(after: .word(word), in: before, now: now.map(item))?.id
+        }
+
+        #expect(next(after: "b", now: ["a", "c", "d"]) == .word("c"))
+        // The last one goes back to the one before it.
+        #expect(next(after: "d", now: ["a", "b", "c"]) == .word("c"))
+        // Several gone at once: the one now at the same place.
+        #expect(next(after: "b", now: ["a", "d"]) == .word("d"))
+        #expect(next(after: "c", now: ["a"]) == .word("a"))
+        #expect(next(after: "a", now: []) == nil)
+        #expect(next(after: "e", now: ["a"]) == nil)
+    }
 }

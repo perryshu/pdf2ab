@@ -23,6 +23,8 @@ struct ReviewView: View {
     @State private var addedBefore: (block: UUID, reading: Reading)?
     @State private var checksExpanded = true
     @State private var showsIgnored = false
+    /// The thing to check last shown, marked in the list.
+    @State private var currentCheck: Reading.CheckItem.Source?
     @State private var renamingChapter: Reading.ChapterMark?
     @State private var chapterName = ""
     @State private var editingDictionary = false
@@ -116,29 +118,47 @@ struct ReviewView: View {
     private func textPane(_ reading: Reading) -> some View {
         VStack(spacing: 0) {
             ChecksPanel(
-                items: checkItems(reading), isExpanded: $checksExpanded, showsIgnored: $showsIgnored,
-                onShow: { show($0, in: reading) },
-                onChangeWord: { word, replacement in
-                    change("Change Word") {
-                        let pages = library.update(readingID) { $0.replaceScannedWord(word, with: replacement) } ?? []
-                        for page in pages { library.recheck(readingID, page: page) }
+                items: checkItems(reading), current: currentCheck, isExpanded: $checksExpanded,
+                showsIgnored: $showsIgnored,
+                onShow: { item in
+                    currentCheck = item.id
+                    show(item, in: reading)
+                },
+                onChangeWord: { item, word, replacement in
+                    showNextCheck(after: item) {
+                        change("Change Word") {
+                            let pages = library.update(readingID) { $0.replaceScannedWord(word, with: replacement) } ?? []
+                            for page in pages { library.recheck(readingID, page: page) }
+                        }
                     }
                 },
-                onSpelledRight: { word in
-                    change("Spelled Right") {
-                        library.addToDictionary([word])
-                        for page in reading.scannedPages { library.recheck(readingID, page: page) }
+                onSpelledRight: { item, word in
+                    showNextCheck(after: item) {
+                        change("Spelled Right") {
+                            library.addToDictionary([word])
+                            for page in reading.scannedPages { library.recheck(readingID, page: page) }
+                        }
                     }
                 },
                 onIgnore: { item, ignored in
-                    change(ignored ? "Ignore" : "Check Again") {
-                        library.update(readingID) { $0.setIgnored(ignored, check: item.id) }
+                    let ignore: () -> Void = {
+                        change(ignored ? "Ignore" : "Check Again") {
+                            library.update(readingID) { $0.setIgnored(ignored, check: item.id) }
+                        }
                     }
+                    if ignored { showNextCheck(after: item, ignore) } else { ignore() }
                 },
                 onIgnoreAll: { items in
                     change("Ignore All") {
                         library.update(readingID) { reading in
                             for item in items { reading.setIgnored(true, check: item.id) }
+                        }
+                    }
+                },
+                onCheckAllAgain: { items in
+                    change("Check All Again") {
+                        library.update(readingID) { reading in
+                            for item in items { reading.setIgnored(false, check: item.id) }
                         }
                     }
                 })
@@ -364,6 +384,21 @@ struct ReviewView: View {
         }
     }
 
+    /// Deals with a thing to check, then shows the one that takes its place in the list.
+    private func showNextCheck(after item: Reading.CheckItem, _ body: () -> Void) {
+        let before = library.reading(readingID).map(checkItems)?.filter { !$0.isIgnored }.map(\.id) ?? []
+        body()
+        guard let reading = library.reading(readingID),
+            let next = Reading.CheckItem.next(
+                after: item.id, in: before, now: checkItems(reading).filter { !$0.isIgnored })
+        else {
+            currentCheck = nil
+            return
+        }
+        currentCheck = next.id
+        show(next, in: reading)
+    }
+
     /// Outlines one word on the PDF. Finding it on a scanned page reads the area again, so it
     /// happens in the background and a newer request replaces an older one.
     private func showWord(_ word: String, occurrence: Int, in block: Block) {
@@ -416,13 +451,15 @@ struct ReviewView: View {
 
 private struct ChecksPanel: View {
     let items: [Reading.CheckItem]
+    let current: Reading.CheckItem.Source?
     @Binding var isExpanded: Bool
     @Binding var showsIgnored: Bool
     var onShow: (Reading.CheckItem) -> Void
-    var onChangeWord: (_ word: String, _ replacement: String) -> Void
-    var onSpelledRight: (String) -> Void
+    var onChangeWord: (_ item: Reading.CheckItem, _ word: String, _ replacement: String) -> Void
+    var onSpelledRight: (_ item: Reading.CheckItem, _ word: String) -> Void
     var onIgnore: (Reading.CheckItem, Bool) -> Void
     var onIgnoreAll: ([Reading.CheckItem]) -> Void
+    var onCheckAllAgain: ([Reading.CheckItem]) -> Void
 
     var body: some View {
         let open = items.filter { !$0.isIgnored }
@@ -451,6 +488,10 @@ private struct ChecksPanel: View {
                 if open.count > 1 && isExpanded {
                     Button("Ignore All") { onIgnoreAll(open) }
                 }
+                if showsIgnored && !ignored.isEmpty {
+                    Button("Check All Again") { onCheckAllAgain(ignored) }
+                        .help("Put everything you ignored back on the list")
+                }
                 if !ignored.isEmpty {
                     Button(showsIgnored ? "Hide Ignored" : "Show Ignored (\(ignored.count))") { showsIgnored.toggle() }
                         .buttonStyle(.link)
@@ -458,15 +499,22 @@ private struct ChecksPanel: View {
             }
             let shown = (isExpanded ? open : []) + (showsIgnored ? ignored : [])
             if !shown.isEmpty {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(shown) { item in
-                            itemRow(item)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(shown) { item in
+                                itemRow(item)
+                                    .id(item.id)
+                            }
                         }
                     }
+                    .frame(maxHeight: 220)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onChange(of: current) { _, current in
+                        guard let current else { return }
+                        withAnimation { proxy.scrollTo(current) }
+                    }
                 }
-                .frame(maxHeight: 220)
-                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(12)
@@ -485,10 +533,10 @@ private struct ChecksPanel: View {
                 Spacer(minLength: 8)
                 if let word = item.word, !item.isIgnored {
                     if let suggestion = item.suggestion {
-                        Button("Change to “\(suggestion)”") { onChangeWord(word, suggestion) }
+                        Button("Change to “\(suggestion)”") { onChangeWord(item, word, suggestion) }
                             .help("Change every “\(word)” on the scanned pages")
                     }
-                    Button("Spelled Right") { onSpelledRight(word) }
+                    Button("Spelled Right") { onSpelledRight(item, word) }
                         .help("Add “\(word)” to your dictionary so it is not marked again")
                 }
                 Button("Show Me") { onShow(item) }
@@ -498,7 +546,14 @@ private struct ChecksPanel: View {
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.6)))
+        .background {
+            if item.id == current && !item.isIgnored {
+                RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.15))
+                RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 2)
+            } else {
+                RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.6))
+            }
+        }
     }
 }
 
