@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Adding a PDF and opening one added before.
+/// Adding PDFs and opening one added before.
 struct LibraryView: View {
     @Environment(Library.self) private var library
     var onOpen: (UUID) -> Void
@@ -9,10 +9,16 @@ struct LibraryView: View {
     @State private var choosingFile = false
     @State private var importTask: Task<Void, Never>?
     @State private var importingTitle: String?
+    /// PDFs waiting to be added after the current one.
+    @State private var queue: [URL] = []
+    @State private var importNumber = 0
+    @State private var importCount = 0
     @State private var pagesDone = 0
     @State private var pageTotal = 0
+    @State private var errorTitle = ""
     @State private var errorMessage: String?
     @State private var isDropTargeted = false
+    @State private var searchText = ""
 
     var body: some View {
         VStack(spacing: 24) {
@@ -33,19 +39,20 @@ struct LibraryView: View {
         .frame(maxWidth: 720, maxHeight: .infinity)
         .frame(maxWidth: .infinity)
         .navigationTitle("Reading Audiobook")
-        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.pdf]) { result in
-            if case .success(let url) = result { startImport(url) }
+        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.pdf], allowsMultipleSelection: true) {
+            result in
+            if case .success(let urls) = result { add(urls) }
         }
         .dropDestination(for: URL.self) { urls, _ in
-            guard importingTitle == nil, let url = urls.first(where: { $0.pathExtension.lowercased() == "pdf" })
-            else { return false }
-            startImport(url)
+            let pdfs = urls.filter { $0.pathExtension.lowercased() == "pdf" }
+            guard !pdfs.isEmpty else { return false }
+            add(pdfs)
             return true
         } isTargeted: {
             isDropTargeted = $0
         }
         .alert(
-            "Couldn’t add the PDF",
+            errorTitle,
             isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })
         ) {
             Button("OK") {}
@@ -59,10 +66,10 @@ struct LibraryView: View {
             Image(systemName: "doc.badge.plus")
                 .font(.system(size: 44))
                 .foregroundStyle(.secondary)
-            Button("Add PDF…") { choosingFile = true }
+            Button("Add PDFs…") { choosingFile = true }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.extraLarge)
-            Text("or drag a PDF here")
+            Text("or drag PDFs here")
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
@@ -76,7 +83,7 @@ struct LibraryView: View {
 
     private func importing(_ title: String) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Reading “\(title)”")
+            Text(importCount > 1 ? "Adding \(importNumber) of \(importCount): “\(title)”" : "Reading “\(title)”")
                 .font(.headline)
             if pageTotal > 0 {
                 ProgressView(value: Double(pagesDone), total: Double(pageTotal))
@@ -86,65 +93,122 @@ struct LibraryView: View {
                 ProgressView()
                     .progressViewStyle(.linear)
             }
-            Button("Cancel") { importTask?.cancel() }
+            Button(importCount > 1 ? "Cancel All" : "Cancel") {
+                queue = []
+                importTask?.cancel()
+            }
         }
         .padding(24)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 14).fill(.quaternary))
     }
 
+    /// Newest first, narrowed to titles containing the search text.
+    private var shownReadings: [Reading] {
+        let search = searchText.trimmingCharacters(in: .whitespaces)
+        return search.isEmpty ? library.readings : library.readings.filter { $0.title.localizedStandardContains(search) }
+    }
+
     private var readingList: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Your readings")
-                .font(.title3.bold())
-            List(library.readings) { reading in
-                Button {
-                    onOpen(reading.id)
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "doc.text")
-                            .font(.title2)
+            HStack {
+                Text("Your readings")
+                    .font(.title3.bold())
+                Spacer()
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                    TextField("Search readings", text: $searchText)
+                        .textFieldStyle(.plain)
+                    if !searchText.isEmpty {
+                        Button("Clear Search", systemImage: "xmark.circle.fill") { searchText = "" }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.plain)
                             .foregroundStyle(.secondary)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(reading.title)
-                                .font(.headline)
-                            Text("\(reading.pageCount) pages · added \(reading.added.formatted(date: .abbreviated, time: .omitted))")
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .foregroundStyle(.tertiary)
                     }
-                    .padding(.vertical, 6)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(width: 240)
+                .background(RoundedRectangle(cornerRadius: 7).fill(.quaternary))
             }
-            .listStyle(.inset)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            if shownReadings.isEmpty {
+                Text("No readings match “\(searchText)”.")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 80)
+            } else {
+                readingRows
+            }
         }
     }
 
-    private func startImport(_ url: URL) {
-        importingTitle = Reading.title(fromFileName: url.deletingPathExtension().lastPathComponent)
-        pagesDone = 0
-        pageTotal = 0
-        importTask = Task {
-            let accessing = url.startAccessingSecurityScopedResource()
-            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-            do {
-                let id = try await library.importPDF(at: url) { done, total in
-                    pagesDone = done
-                    pageTotal = total
+    private var readingRows: some View {
+        List(shownReadings) { reading in
+            Button {
+                onOpen(reading.id)
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "doc.text")
+                        .font(.title2)
+                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(reading.title)
+                            .font(.headline)
+                        Text("\(reading.pageCount) pages · added \(reading.added.formatted(date: .abbreviated, time: .omitted))")
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .foregroundStyle(.tertiary)
                 }
-                importingTitle = nil
-                onOpen(id)
-            } catch is CancellationError {
-                importingTitle = nil
-            } catch {
-                importingTitle = nil
-                errorMessage = error.localizedDescription
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+        }
+        .listStyle(.inset)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    /// Adds PDFs one after another. PDFs dropped while others are being added join the queue.
+    /// A single PDF opens in Review when done; several stay here so the list shows them all.
+    private func add(_ urls: [URL]) {
+        queue += urls
+        importCount += urls.count
+        guard importTask == nil else { return }
+        importTask = Task {
+            var failures: [String] = []
+            var lastID: UUID?
+            while !queue.isEmpty, !Task.isCancelled {
+                let url = queue.removeFirst()
+                let title = Reading.title(fromFileName: url.deletingPathExtension().lastPathComponent)
+                importNumber += 1
+                importingTitle = title
+                pagesDone = 0
+                pageTotal = 0
+                let accessing = url.startAccessingSecurityScopedResource()
+                do {
+                    lastID = try await library.importPDF(at: url) { done, total in
+                        pagesDone = done
+                        pageTotal = total
+                    }
+                } catch is CancellationError {
+                } catch {
+                    failures.append("“\(title)”: \(error.localizedDescription)")
+                }
+                if accessing { url.stopAccessingSecurityScopedResource() }
+            }
+            let openWhenDone = importCount == 1 && !Task.isCancelled ? lastID : nil
+            queue = []
+            importingTitle = nil
+            importNumber = 0
+            importCount = 0
+            importTask = nil
+            if !failures.isEmpty {
+                errorTitle = failures.count == 1 ? "Couldn’t add a PDF" : "Couldn’t add \(failures.count) PDFs"
+                errorMessage = failures.joined(separator: "\n\n")
+            }
+            if let openWhenDone { onOpen(openWhenDone) }
         }
     }
 }
