@@ -19,8 +19,11 @@ do {
     let pages = try await PDFExtractor.extract(from: URL(fileURLWithPath: path))
     let blocks = Cleaner.blocks(from: pages)
 
+    let issues = Quality.issues(pages: pages, wordCounts: await Quality.wordCounts(of: blocks))
+
     if arguments.contains("--spoken") {
         print(Cleaner.spokenText(of: blocks, removingCitations: arguments.contains("--no-citations")))
+        for issue in issues { FileHandle.standardError.write(Data("Problem: \(issue.message)\n".utf8)) }
         exit(0)
     }
 
@@ -42,6 +45,7 @@ do {
         + "\(blocks.count(where: { $0.flag != nil })) flagged, "
         + "\(pages.count(where: \.usedOCR)) scanned, "
         + String(format: "%.1f s", Date().timeIntervalSince(start)))
+    for issue in issues { print("Problem: \(issue.message)") }
 } catch {
     print("Could not read the PDF: \(error.localizedDescription)")
     exit(1)
