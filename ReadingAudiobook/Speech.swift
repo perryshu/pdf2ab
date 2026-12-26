@@ -34,11 +34,14 @@ struct Speech: Sendable {
     }
 
     let voice: String
+    /// Each word's lookup form and what to say for it.
+    let lexicon: [String: String]
     private let manager: KokoroAneManager
 
-    init(voice: String = Speech.defaultVoice, modelsFolder: URL = Speech.modelsFolder) {
+    init(voice: String = Speech.defaultVoice, lexicon: [String: String] = [:], modelsFolder: URL = Speech.modelsFolder) {
         manager = KokoroAneManager(directory: modelsFolder, version: .v3)
         self.voice = voice
+        self.lexicon = lexicon
     }
 
     /// Downloads the model and every offered voice on first use, so a different voice can be
@@ -47,6 +50,7 @@ struct Speech: Sendable {
         do {
             try FileManager.default.createDirectory(at: Speech.modelsFolder, withIntermediateDirectories: true)
             try await manager.initialize(preloadVoices: Set(Speech.voices.map(\.id)).union([voice]))
+            await manager.setEnglishCustomLexicon(lexicon)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -55,6 +59,20 @@ struct Speech: Sendable {
     }
 
     /// Mono Float32 samples at `Speech.sampleRate`. Long text is split by the library.
+    /// Replaces how words are said, for previews of changes not yet saved.
+    func use(_ lexicon: [String: String]) async {
+        await manager.setEnglishCustomLexicon(lexicon)
+    }
+
+    /// What the voice would say for a spelling of how a word sounds, such as "shiv awn",
+    /// joined into one word so it can stand in for one.
+    func phonemes(soundingLike spelling: String) async throws -> String {
+        let phonemes = try await manager.englishPhonemes(for: spelling)
+        let joined = phonemes.filter { !$0.isWhitespace && !$0.isPunctuation }
+        guard !joined.isEmpty else { throw SpeechError.cannotRespell }
+        return joined
+    }
+
     /// `voice` overrides this speech's voice, so one loaded model can preview them all.
     func samples(for text: String, voice: String? = nil) async throws -> [Float] {
         let result = try await manager.synthesizeDetailed(text: text, voice: voice ?? self.voice)
@@ -67,6 +85,7 @@ struct Speech: Sendable {
 
 enum SpeechError: LocalizedError {
     case cannotLoad
+    case cannotRespell
     case unexpectedSampleRate(Int)
 
     var errorDescription: String? {
@@ -74,6 +93,8 @@ enum SpeechError: LocalizedError {
         case .cannotLoad:
             return "The voice could not be loaded. The first time, it needs an internet connection to "
                 + "download. Connect to Wi-Fi and try again."
+        case .cannotRespell:
+            return "That spelling couldn’t be turned into sounds. Try writing it with ordinary letters, like “shiv awn”."
         case .unexpectedSampleRate(let rate):
             return "The voice produced audio at \(rate) Hz instead of \(Speech.sampleRate) Hz."
         }

@@ -15,6 +15,8 @@ import Foundation
     private(set) var error: String?
 
     private var speech: Speech?
+    /// The pronunciations the loaded voice is using, so they are only changed when needed.
+    private var lexicon: [String: String] = [:]
     private var task: Task<Void, Never>?
     /// Counts previews, so a stopped one finishing late cannot end a newer one.
     private var playCount = 0
@@ -32,9 +34,9 @@ import Foundation
         state == .preparing(key: key) || state == .playing(key: key)
     }
 
-    /// Plays `text` in `voice`, stopping anything already playing. `key` names what is
-    /// playing, so a button can show that it is the one speaking.
-    func play(_ text: String, voice: String, key: String) {
+    /// Plays `text` in `voice` with `lexicon`'s pronunciations, stopping anything already
+    /// playing. `key` names what is playing, so a button can show that it is the one speaking.
+    func play(_ text: String, voice: String, lexicon: [String: String], key: String) {
         stop()
         error = nil
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -43,6 +45,10 @@ import Foundation
         task = Task {
             do {
                 let speech = try await loadedSpeech()
+                if lexicon != self.lexicon {
+                    await speech.use(lexicon)
+                    self.lexicon = lexicon
+                }
                 let samples = try await speech.samples(for: text, voice: voice)
                 try Task.checkCancellation()
                 try start(samples, key: key)
@@ -68,6 +74,12 @@ import Foundation
     func unload() {
         stop()
         speech = nil
+        lexicon = [:]
+    }
+
+    /// What the voice would say for a spelling of how a word sounds.
+    func phonemes(soundingLike spelling: String) async throws -> String {
+        try await loadedSpeech().phonemes(soundingLike: spelling)
     }
 
     private func loadedSpeech() async throws -> Speech {

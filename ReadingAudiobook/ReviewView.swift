@@ -33,6 +33,8 @@ struct ReviewView: View {
     @State private var renamingChapter: Reading.ChapterMark?
     @State private var chapterName = ""
     @State private var editingDictionary = false
+    /// A word whose pronunciation is being changed.
+    @State private var pronouncing: PronunciationRequest?
     /// False until the saved position is back, so the PDF's first layout does not overwrite it.
     @State private var positionRestored = false
     @State private var showsFind = false
@@ -77,6 +79,7 @@ struct ReviewView: View {
             }
             .onChange(of: reading.blocks) { refreshFind(reading) }
             .sheet(isPresented: $editingDictionary) { DictionaryView() }
+            .sheet(item: $pronouncing) { PronunciationView(startingWord: $0.word) }
             .alert(
                 "Rename Chapter",
                 isPresented: Binding(get: { renamingChapter != nil }, set: { if !$0 { renamingChapter = nil } }),
@@ -330,7 +333,8 @@ struct ReviewView: View {
         BlockRow(
             block: block, isSelected: selection == block.id, isEditing: editing == block.id, draft: $draft,
             markedWord: markedWord(in: block),
-            underlinesUnknownWords: underlined, knownWords: library.dictionary, chapter: chapter,
+            underlinesUnknownWords: underlined, knownWords: library.dictionary, lexicon: library.lexicon,
+            chapter: chapter,
             found: found, currentFound: currentFound,
             spokenText: spokenText(block),
             onSelect: {
@@ -368,6 +372,7 @@ struct ReviewView: View {
                 }
             },
             onEditDictionary: { editingDictionary = true },
+            onPronounce: { pronouncing = PronunciationRequest(word: $0) },
             onToggleRemoved: { toggleRemoved(block) },
             onEdit: { startEditing(block) },
             onRevert: {
@@ -777,6 +782,8 @@ private struct BlockRow: View {
     let markedWord: NSRange?
     let underlinesUnknownWords: Bool
     let knownWords: Set<String>
+    /// How words are said, for Listen.
+    let lexicon: [String: String]
     let chapter: ChapterBadge?
     let found: [NSRange]
     let currentFound: NSRange?
@@ -791,6 +798,7 @@ private struct BlockRow: View {
     var onShowWord: (String, Int) -> Void
     var onReplaceWord: (NSRange, String) -> Void
     var onEditDictionary: () -> Void
+    var onPronounce: (String) -> Void
     var onToggleRemoved: () -> Void
     var onEdit: () -> Void
     var onRevert: () -> Void
@@ -880,7 +888,8 @@ private struct BlockRow: View {
                     markedWord: markedWord,
                     knownWords: knownWords, onClick: onSelect, onDoubleClick: onEdit,
                     onEditWord: { range, rect in startWordEdit(range, rect) },
-                    onReplaceWord: onReplaceWord, onAddToDictionary: { onAddToDictionary([$0]) }
+                    onReplaceWord: onReplaceWord, onAddToDictionary: { onAddToDictionary([$0]) },
+                    onPronounce: onPronounce
                 )
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .popover(
@@ -942,7 +951,7 @@ private struct BlockRow: View {
             if preview.isActive(key) {
                 preview.stop()
             } else {
-                preview.play(text, voice: Speech.voice(savedVoice), key: key)
+                preview.play(text, voice: Speech.voice(savedVoice), lexicon: lexicon, key: key)
             }
         } label: {
             if preview.state == .preparing(key: key) {
@@ -1273,4 +1282,9 @@ private final class ClickablePDFView: PDFView {
         }
         super.mouseDown(with: event)
     }
+}
+
+private struct PronunciationRequest: Identifiable {
+    let id = UUID()
+    let word: String
 }

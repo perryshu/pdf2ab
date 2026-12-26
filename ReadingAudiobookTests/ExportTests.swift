@@ -110,17 +110,17 @@ private func temporaryFolder() -> URL {
     @Test func signatureChangesWithWhatIsHeard() {
         let plan = AudiobookPlan(reading: reading([block("Words.")]))
         let other = AudiobookPlan(reading: reading([block("Other words.")]))
-        let base = plan.signature(voice: "a", pronunciations: "")
-        #expect(base == plan.signature(voice: "a", pronunciations: ""))
-        #expect(base != other.signature(voice: "a", pronunciations: ""))
-        #expect(base != plan.signature(voice: "b", pronunciations: ""))
+        let base = plan.signature(voice: "a")
+        #expect(base == plan.signature(voice: "a"))
+        #expect(base != other.signature(voice: "a"))
+        #expect(base != plan.signature(voice: "b"))
         #expect(base != plan.signature(voice: "a", pronunciations: "Ridderbos=RID-er-boss"))
     }
 
     @Test func savedSpeechIsKeptPerTextAndVoice() throws {
         let folder = temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
-        let cache = ChunkCache(folder: folder, voice: "a", pronunciations: "")
+        let cache = ChunkCache(folder: folder, voice: "a")
         let samples: [Float] = [0, 0.5, -0.5, 1, -1]
 
         try cache.save(samples, for: "Hello.")
@@ -128,7 +128,7 @@ private func temporaryFolder() -> URL {
         #expect(try cache.sampleCount(for: "Hello.") == samples.count)
         let loaded = try cache.samples(for: "Hello.")
         #expect(zip(loaded, samples).allSatisfy { abs($0 - $1) < 0.001 })
-        #expect(!ChunkCache(folder: folder, voice: "b", pronunciations: "").contains("Hello."))
+        #expect(!ChunkCache(folder: folder, voice: "b").contains("Hello."))
 
         try cache.save(samples, for: "Old.")
         cache.removeAll(except: ["Hello."])
@@ -139,7 +139,7 @@ private func temporaryFolder() -> URL {
     @Test func savedSpeechIsWrittenWithChapters() async throws {
         let folder = temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
-        let cache = ChunkCache(folder: folder, voice: "a", pronunciations: "")
+        let cache = ChunkCache(folder: folder, voice: "a")
         let plan = AudiobookPlan(
             reading: reading([
                 block("Introduction", kind: .heading), block("One."),

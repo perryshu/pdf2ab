@@ -59,7 +59,7 @@ struct AudiobookPlan: Equatable, Sendable {
     }
 
     /// Changes whenever anything that would be heard changes.
-    func signature(voice: String, pronunciations: String) -> String {
+    func signature(voice: String, pronunciations: String = "") -> String {
         var text = "\(Speech.modelVersion)\n\(voice)\n\(pronunciations)\n\(title)\n"
         for chapter in chapters {
             text += "# \(chapter.title)\n"
@@ -77,19 +77,21 @@ struct AudiobookPlan: Equatable, Sendable {
 }
 
 /// Finished speech saved one file per piece of text, so a stopped audiobook resumes where it
-/// left off. A file's name comes from its text, voice and pronunciations, so changing any of
-/// them makes a new file and leaves the others to be reused.
+/// left off. A file's name comes from its text, voice and the pronunciations of words in it,
+/// so changing any of them makes a new file and leaves the others to be reused.
 struct ChunkCache: Sendable {
     let folder: URL
     let voice: String
-    let pronunciations: String
+    /// Each word's lookup form and what to say for it, as `Library.lexicon` gives them.
+    var lexicon: [String: String] = [:]
 
     static func hash(_ text: String) -> String {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     func url(for text: String) -> URL {
-        folder.appending(path: Self.hash("\(Speech.modelVersion)\n\(voice)\n\(pronunciations)\n\(text)") + ".pcm")
+        let pronunciations = Pronunciation.used(in: text, from: lexicon)
+        return folder.appending(path: Self.hash("\(Speech.modelVersion)\n\(voice)\n\(pronunciations)\n\(text)") + ".pcm")
     }
 
     func contains(_ text: String) -> Bool {

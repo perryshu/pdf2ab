@@ -34,7 +34,7 @@ import SwiftUI
                 options: [.userInitiated, .idleSystemSleepDisabled], reason: "Creating an audiobook")
             defer { ProcessInfo.processInfo.endActivity(activity) }
             do {
-                let unspoken = try await AudiobookMaker.speak(plan, speech: Speech(voice: cache.voice), cache: cache) {
+                let unspoken = try await AudiobookMaker.speak(plan, speech: Speech(voice: cache.voice, lexicon: cache.lexicon), cache: cache) {
                     [weak self] progress in
                     await self?.report(progress)
                 }
@@ -87,8 +87,9 @@ struct ExportView: View {
         if let reading = library.reading(readingID) {
             let plan = AudiobookPlan(reading: reading)
             let cache = ChunkCache(
-                folder: library.audioFolder(for: readingID), voice: Speech.voice(savedVoice), pronunciations: "")
-            let signature = plan.signature(voice: cache.voice, pronunciations: cache.pronunciations)
+                folder: library.audioFolder(for: readingID), voice: Speech.voice(savedVoice), lexicon: library.lexicon)
+            let signature = plan.signature(
+                voice: cache.voice, pronunciations: Pronunciation.used(in: plan.texts.joined(separator: "\n"), from: cache.lexicon))
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     content(reading: reading, plan: plan, cache: cache, signature: signature)
@@ -313,7 +314,11 @@ struct ExportView: View {
 
     private func listenButton(_ text: String, voice: String, key: String) -> some View {
         Button {
-            if preview.isActive(key) { preview.stop() } else { preview.play(text, voice: voice, key: key) }
+            if preview.isActive(key) {
+                preview.stop()
+            } else {
+                preview.play(text, voice: voice, lexicon: library.lexicon, key: key)
+            }
         } label: {
             if preview.state == .preparing(key: key) {
                 HStack(spacing: 6) {

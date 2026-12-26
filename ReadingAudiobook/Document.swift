@@ -455,11 +455,53 @@ struct ReviewPosition: Codable, Equatable {
     }
 }
 
+/// How to say a word everywhere it is read aloud, in every reading.
+struct Pronunciation: Codable, Equatable, Identifiable, Sendable {
+    var id = UUID()
+    /// As typed, such as "Siobhan".
+    var word: String
+    /// A spelling of how it sounds, such as "shiv awn".
+    var soundsLike: String
+    /// What the voice reads instead, made from `soundsLike` by the voice's own rules.
+    var phonemes: String
+
+    /// The form the voice looks words up by: lowercased letters, digits and apostrophes.
+    static func key(_ word: String) -> String {
+        let allowed = CharacterSet.letters.union(.decimalDigits).union(CharacterSet(charactersIn: "'"))
+        let scalars = word.lowercased().replacingOccurrences(of: "’", with: "'").unicodeScalars.filter(allowed.contains)
+        return String(String.UnicodeScalarView(scalars))
+    }
+
+    /// One word of letters, with apostrophes only inside, like "O’Brien". The voice
+    /// reads word by word, so a phrase could never match.
+    static func isWord(_ text: String) -> Bool {
+        let text = text.trimmingCharacters(in: .whitespaces)
+        guard let first = text.first, let last = text.last, first.isLetter, last.isLetter else { return false }
+        return text.allSatisfy { $0.isLetter || $0 == "'" || $0 == "’" }
+    }
+
+    /// The saved pronunciations a text uses, one line each, so speech saved for the text is
+    /// made again only when one of these changes. A word with "’s" counts as the word.
+    static func used(in text: String, from lexicon: [String: String]) -> String {
+        guard !lexicon.isEmpty else { return "" }
+        var words = Set<String>()
+        for token in text.split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "'" || $0 == "’") }) {
+            let word = key(String(token))
+            words.insert(word)
+            if word.hasSuffix("'s") { words.insert(String(word.dropLast(2))) }
+        }
+        return lexicon.keys.filter(words.contains).sorted().map { "\($0)=\(lexicon[$0] ?? "")" }
+            .joined(separator: "\n")
+    }
+}
+
 /// The readings saved in Application Support, one folder each with the PDF and its JSON.
 @MainActor @Observable final class Library {
     private(set) var readings: [Reading] = []
     /// Words the person told the app are spelled right, lowercased. Shared by all readings.
     private(set) var dictionary: Set<String> = []
+    /// How to say names and other words, shared by all readings, sorted by word.
+    private(set) var pronunciations: [Pronunciation] = []
     /// Plain-English notes about saved readings that could not be opened.
     private(set) var loadProblems: [String] = []
     var saveError: String?
@@ -474,6 +516,7 @@ struct ReviewPosition: Codable, Equatable {
         self.folder = folder
         load()
         loadDictionary()
+        loadPronunciations()
     }
 
     // MARK: - Dictionary
@@ -524,6 +567,59 @@ struct ReviewPosition: Codable, Equatable {
             dictionary = Set(try JSONDecoder().decode(SavedDictionary.self, from: data).words)
         } catch {
             loadProblems.append("Your dictionary of words could not be opened because its file is damaged.")
+        }
+    }
+
+    // MARK: - Pronunciations
+
+    private struct SavedPronunciations: Codable {
+        var version = 1
+        var pronunciations: [Pronunciation]
+    }
+
+    private var pronunciationsURL: URL { folder.appending(path: "Pronunciations.json") }
+
+    /// What the voice uses: each word's lookup form and what to say for it.
+    var lexicon: [String: String] {
+        Dictionary(pronunciations.map { (Pronunciation.key($0.word), $0.phonemes) }, uniquingKeysWith: { _, last in last })
+    }
+
+    /// The saved pronunciation for a word, ignoring case.
+    func pronunciation(for word: String) -> Pronunciation? {
+        let key = Pronunciation.key(word)
+        return pronunciations.first { Pronunciation.key($0.word) == key }
+    }
+
+    /// Adds a pronunciation, or replaces the one for the same word.
+    func setPronunciation(_ pronunciation: Pronunciation) {
+        let key = Pronunciation.key(pronunciation.word)
+        pronunciations.removeAll { $0.id == pronunciation.id || Pronunciation.key($0.word) == key }
+        pronunciations.append(pronunciation)
+        pronunciations.sort { $0.word.localizedCaseInsensitiveCompare($1.word) == .orderedAscending }
+        savePronunciations()
+    }
+
+    func removePronunciation(_ id: UUID) {
+        pronunciations.removeAll { $0.id == id }
+        savePronunciations()
+    }
+
+    private func savePronunciations() {
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(SavedPronunciations(pronunciations: pronunciations))
+            try data.write(to: pronunciationsURL, options: .atomic)
+        } catch {
+            saveError = LibraryError.cannotSave.localizedDescription
+        }
+    }
+
+    private func loadPronunciations() {
+        guard let data = try? Data(contentsOf: pronunciationsURL) else { return }
+        do {
+            pronunciations = try JSONDecoder().decode(SavedPronunciations.self, from: data).pronunciations
+        } catch {
+            loadProblems.append("Your list of names and how to say them could not be opened because its file is damaged.")
         }
     }
 

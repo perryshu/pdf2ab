@@ -25,6 +25,7 @@ struct LibraryView: View {
     @State private var trashing: Reading?
     @State private var duplicate: Duplicate?
     @State private var editingDictionary = false
+    @State private var editingPronunciations = false
     /// Things left to check in each reading, worked out after the row appears because spell
     /// checking a long scan can take a moment.
     @State private var checkCounts: [UUID: Int] = [:]
@@ -86,6 +87,7 @@ struct LibraryView: View {
             Text(errorMessage ?? "")
         }
         .sheet(isPresented: $editingDictionary) { DictionaryView() }
+        .sheet(isPresented: $editingPronunciations) { PronunciationView() }
         .alert(
             "Rename Reading",
             isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }),
@@ -180,6 +182,8 @@ struct LibraryView: View {
                 Text("Your readings")
                     .font(.title3.bold())
                 Spacer()
+                Button("Names…") { editingPronunciations = true }
+                    .help("Change how the voice says names and other words")
                 Button("Dictionary…") { editingDictionary = true }
                     .help("Words that should not be marked as misspelled")
                 HStack(spacing: 6) {

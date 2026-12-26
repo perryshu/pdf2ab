@@ -22,6 +22,8 @@ struct BlockText: NSViewRepresentable {
     var onEditWord: (NSRange, CGRect) -> Void
     var onReplaceWord: (NSRange, String) -> Void
     var onAddToDictionary: (String) -> Void
+    /// A word whose pronunciation to change.
+    var onPronounce: (String) -> Void = { _ in }
 
     func makeNSView(context: Context) -> ClickableTextView {
         let view = ClickableTextView()
@@ -66,6 +68,7 @@ struct BlockText: NSViewRepresentable {
         view.onEditWord = onEditWord
         view.onReplaceWord = onReplaceWord
         view.onAddToDictionary = onAddToDictionary
+        view.onPronounce = onPronounce
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: ClickableTextView, context: Context) -> CGSize? {
@@ -82,6 +85,7 @@ final class ClickableTextView: NSTextView {
     var onEditWord: (NSRange, CGRect) -> Void = { _, _ in }
     var onReplaceWord: (NSRange, String) -> Void = { _, _ in }
     var onAddToDictionary: (String) -> Void = { _ in }
+    var onPronounce: (String) -> Void = { _ in }
 
     // A text view that cannot be selected passes clicks through; this one handles them.
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -131,6 +135,9 @@ final class ClickableTextView: NSTextView {
         menu.addItem(ClosureMenuItem(title: "Edit Word…") { [weak self] in
             guard let self else { return }
             self.onEditWord(range, self.rect(for: range))
+        })
+        menu.addItem(ClosureMenuItem(title: "Change How “\(word)” Is Said…") { [weak self] in
+            self?.onPronounce(word)
         })
         if misspelled {
             menu.addItem(ClosureMenuItem(title: "Add “\(word)” to Dictionary") { [weak self] in
