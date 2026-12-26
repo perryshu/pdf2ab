@@ -321,6 +321,45 @@ private func spoken(_ blocks: [Block]) -> String {
         #expect(result.first?.kind == .paragraph)
     }
 
+    /// OCR text layers mark lines bold at random; a bold line in the middle of a sentence
+    /// stays in its paragraph, while a short bold line on its own is still a heading.
+    @Test func randomBoldLineStaysInParagraph() async throws {
+        let body = [
+            "This view is defended with great determination by the Swedish Bishop",
+            "Anders Nygren in his very valuable commentary on the Epistle to the",
+            "Romans, and it has been followed by many other writers since then.",
+        ]
+        var runs = [TextRun(text: "A Short Heading", x: 72, y: 700, size: 11, bold: true)]
+        for (index, text) in body.enumerated() {
+            runs.append(TextRun(text: text, x: 72, y: 670 - Double(index) * 14, size: 11, bold: index == 1))
+        }
+        let result = try await blocks(try TestPDF.make([runs], name: "random-bold"))
+
+        #expect(result.map(\.kind) == [.heading, .paragraph])
+        #expect(result.last?.text.hasSuffix("many other writers since then.") == true)
+    }
+
+    /// A running head is found when a scan misreads a letter of it or fuses the page number
+    /// onto it.
+    @Test func runningHeadVariantsOnScansAreRemoved() async throws {
+        let heads = [
+            [TextRun(text: "KINGDOM OF GOD ACCORDING TO THE GOSPELS", x: 180, y: 740, size: 8)],
+            [TextRun(text: "KINGDOM OF GOD ACCORDING TO THE GOSPELS", x: 180, y: 740, size: 8)],
+            [TextRun(text: "KINODOM OF GOD ACCORDING TO THE GOSPELS", x: 180, y: 740, size: 8)],
+            [TextRun(text: "KINGDOM OF GOD ACCORDING TO THE GOSPELS 19", x: 180, y: 740, size: 8)],
+        ]
+        let body = TestPDF.lines(
+            [
+                "The parables speak of a seed that is very small at first, but the tree",
+                "becomes very great, and the birds lodge in its branches and people seek",
+                "shelter under its leaves, for the Kingdom does not keep aloof from the world.",
+            ], top: 700, size: 11)
+        let result = try await blocks(try TestPDF.make(heads.map { $0 + body }, name: "running-head-variants"))
+
+        #expect(result.filter { $0.text.contains("ACCORDING") }.allSatisfy { $0.removal == .header })
+        #expect(result.filter { !$0.isRemoved }.count == 4)
+    }
+
     /// A scan's page number read with a speck ("'73") on a page that starts mid-sentence:
     /// the number is left out and the sentence continues the paragraph on the page before.
     @Test func speckledPageNumberDoesNotSwallowContinuedParagraph() async throws {

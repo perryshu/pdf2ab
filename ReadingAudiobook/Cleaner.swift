@@ -152,7 +152,8 @@ enum Cleaner {
                     let outer = rowBounds(taken[count - 1], in: page)
                     let inner = rowBounds(ordered[count], in: page)
                     let gap = edge == .top ? outer.minY - inner.maxY : inner.minY - outer.maxY
-                    let size = taken[count - 1].map { page.lines[$0].fontSize }.max() ?? 0
+                    // The smallest size: scans' text layers can size a page number like a title.
+                    let size = taken[count - 1].map { page.lines[$0].fontSize }.min() ?? 0
                     guard gap > size * 0.6 else { continue }
                 }
                 return Dictionary(uniqueKeysWithValues: taken.joined().map { ($0, edge) })
@@ -183,15 +184,36 @@ enum Cleaner {
         return rows.map { $0.sorted { $0.bounds.minX < $1.bounds.minX }.map(\.index) }
     }
 
-    /// Lowercased, digits and roman numerals replaced, so "Page 3" matches "Page 4".
+    /// Lowercased letters only, without numbers and roman numerals, so "Page 3" matches
+    /// "Page 4" and a running head matches itself with a page number or a speck attached.
     private static func marginKey(_ text: String) -> String {
         text.lowercased()
             .split(whereSeparator: \.isWhitespace)
-            .map { word -> String in
-                if word.wholeMatch(of: romanNumeral) != nil { return "#" }
-                return String(word).replacing(/\d+/, with: "#")
-            }
+            .filter { $0.wholeMatch(of: romanNumeral) == nil }
+            .map { String($0.filter(\.isLetter)) }
+            .filter { !$0.isEmpty }
             .joined(separator: " ")
+    }
+
+    /// The key, or a long repeated key it differs from by a letter or two, as when a scan
+    /// misreads one letter of a running head ("KINODOM").
+    private static func matchesRepeated(_ key: String, in repeated: Set<String>) -> Bool {
+        if repeated.contains(key) { return true }
+        guard key.count >= 20 else { return false }
+        return repeated.contains { abs($0.count - key.count) <= 2 && editDistance($0, key) <= 2 }
+    }
+
+    private static func editDistance(_ a: String, _ b: String) -> Int {
+        let a = Array(a), b = Array(b)
+        var previous = Array(0...b.count)
+        for i in 1...max(a.count, 1) where !a.isEmpty {
+            var current = [i] + Array(repeating: 0, count: b.count)
+            for j in stride(from: 1, through: b.count, by: 1) {
+                current[j] = min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1))
+            }
+            previous = current
+        }
+        return a.isEmpty ? b.count : previous[b.count]
     }
 
     nonisolated(unsafe) private static let romanNumeral =
@@ -236,7 +258,7 @@ enum Cleaner {
             if let lineEdge {
                 if line.text.wholeMatch(of: pageNumber) != nil {
                     role = .pageNumber
-                } else if repeated.contains(marginKey(line.text)),
+                } else if matchesRepeated(marginKey(line.text), in: repeated),
                     looksLikeRunningHead(line, on: page, bodySize: bodySize)
                 {
                     role = lineEdge == .top ? .header : .footer
@@ -508,13 +530,15 @@ enum Cleaner {
         if [.table, .contents, .index].contains(entry.role) { return false }
 
         let size = max(line.fontSize, 1)
-        // OCR text layers vary sizes within a paragraph; a sentence running on in lowercase
-        // is the same block whatever its size.
-        let continuesSentence = !endsWithTerminalPunctuation(prior.text) && line.text.first?.isLowercase == true
-        if abs(line.fontSize - prior.fontSize) > max(line.fontSize, prior.fontSize) * 0.1, !continuesSentence {
+        // OCR text layers vary sizes and switch between bold and regular fonts within a
+        // paragraph. A sentence running on in lowercase, or after a full line that does not
+        // end a sentence, is the same block whatever the font; a heading is a short line.
+        let priorRunsOn = !endsWithTerminalPunctuation(prior.text)
+            && (line.text.first?.isLowercase == true || prior.bounds.maxX >= entry.columnRight - size * 2)
+        if abs(line.fontSize - prior.fontSize) > max(line.fontSize, prior.fontSize) * 0.1, !priorRunsOn {
             return true
         }
-        if line.isBold != prior.isBold { return true }
+        if line.isBold != prior.isBold, !priorRunsOn { return true }
         let gap = prior.bounds.minY - line.bounds.maxY
         // Glyph boxes hug the ink, so two short lines without descenders or ascenders at 1.5
         // line spacing are about 0.8 of the size apart.
