@@ -358,6 +358,21 @@ private func spoken(_ blocks: [Block]) -> String {
         #expect(result.contains { $0.text.hasPrefix("Genesis sometimes") && $0.kind == .paragraph })
     }
 
+    /// Notes a scan sizes close to the document's body are still notes when they are
+    /// clearly smaller than the text above them on the page.
+    @Test func notesSmallerThanTheTextAboveAreRemoved() async throws {
+        let sentence = "The kingdom of God is one of the most central concepts in revelation"
+        var runs = TestPDF.lines((0..<8).map { "\(sentence) \($0)." }, top: 500, size: 11)
+        runs += TestPDF.lines((0..<6).map { "\(sentence) part \($0)." }, top: 384, size: 13, leading: 16)
+        runs += TestPDF.lines([
+            "11. Bruce Waltke, Theonomy in Relation to Dispensational Theologies,",
+            "in A Reformed Critique of Theonomy, Grand Rapids: Academic, 1990.",
+        ], top: 270, size: 10.8)
+        let result = try await blocks(try TestPDF.make([runs], name: "noisy-notes"))
+        #expect(result.contains { $0.text.hasPrefix("11. Bruce Waltke") && $0.removal == .footnote })
+        #expect(spoken(result).contains("part 5."))
+    }
+
     /// Only lines with every main word capitalized count as title case.
     @Test func titleCaseIsRecognized() {
         #expect(Cleaner.isTitleCase("First Motif: The People of God's Kingdom"))

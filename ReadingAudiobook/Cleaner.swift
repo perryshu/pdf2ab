@@ -154,7 +154,9 @@ enum Cleaner {
                     let gap = edge == .top ? outer.minY - inner.maxY : inner.minY - outer.maxY
                     // The smallest size: scans' text layers can size a page number like a title.
                     let size = taken[count - 1].map { page.lines[$0].fontSize }.min() ?? 0
-                    guard gap > size * 0.6 else { continue }
+                    // A page number tucked against its running head leaves a smaller gap to
+                    // the body, and scans can merge the first body lines into one tall box.
+                    guard gap > size * (count == 1 ? 0.6 : 0.4) else { continue }
                 }
                 return Dictionary(uniqueKeysWithValues: taken.joined().map { ($0, edge) })
             }
@@ -340,11 +342,19 @@ enum Cleaner {
             let zone = candidates.filter {
                 entries[$0].line.bounds.midY <= line.bounds.midY && overlaps(entries[$0].line, line)
             }
-            let characters = zone.reduce(0) { $0 + entries[$1].line.text.count }
-            let weightedSize = zone.reduce(0.0) {
-                $0 + entries[$1].line.fontSize * Double(entries[$1].line.text.count)
-            } / Double(max(characters, 1))
-            if weightedSize < bodySize * 0.95 {
+            func weightedSize(_ indices: [Int]) -> Double {
+                let characters = indices.reduce(0) { $0 + entries[$1].line.text.count }
+                return indices.reduce(0.0) {
+                    $0 + entries[$1].line.fontSize * Double(entries[$1].line.text.count)
+                } / Double(max(characters, 1))
+            }
+            // Scans can size a page's body larger than the document's, so the text above the
+            // gap is a second measure.
+            let bodyAbove = candidates.filter {
+                entries[$0].line.bounds.midY > line.bounds.midY && overlaps(entries[$0].line, line)
+            }
+            let noteSize = weightedSize(zone)
+            if noteSize < bodySize * 0.95 || (!bodyAbove.isEmpty && noteSize < weightedSize(bodyAbove) * 0.93) {
                 for note in zone { entries[note].role = .footnote }
                 break
             }
