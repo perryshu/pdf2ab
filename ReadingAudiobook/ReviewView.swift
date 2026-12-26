@@ -12,6 +12,8 @@ struct ReviewView: View {
 
     @AppStorage("showsPDF") private var showsPDF = true
     @State private var selection: UUID?
+    /// Whether the block list takes the arrow, Delete, Return and Escape keys.
+    @FocusState private var listFocused: Bool
     /// Set to scroll the text to a block; cleared once done.
     @State private var scrollTarget: UUID?
     @State private var pdfFocus: PDFFocus?
@@ -230,7 +232,7 @@ struct ReviewView: View {
         let found = Dictionary(grouping: findMatches, by: \.blockID).mapValues { $0.map(\.range) }
         let current = findIndex.flatMap { findMatches.indices.contains($0) ? findMatches[$0] : nil }
         return ScrollViewReader { proxy in
-            ScrollView {
+            let list = ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4, pinnedViews: [.sectionHeaders]) {
                     ForEach(byPage.keys.sorted(), id: \.self) { page in
                         Section {
@@ -249,7 +251,7 @@ struct ReviewView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 16)
             }
-            .onChange(of: scrollTarget) { _, target in
+            keyCommands(list, in: reading).onChange(of: scrollTarget) { _, target in
                 guard let target else { return }
                 scrollTarget = nil
                 // The list only estimates the height of rows it has not drawn, so a long jump
@@ -263,6 +265,37 @@ struct ReviewView: View {
                 }
             }
         }
+    }
+
+    /// Arrow keys move between blocks, Delete removes or restores one, Return edits it and
+    /// Escape clears the selection. Only while the list has the keyboard, so never while typing.
+    private func keyCommands(_ list: some View, in reading: Reading) -> some View {
+        list
+            .focusable()
+            .focusEffectDisabled()
+            .focused($listFocused)
+            .onKeyPress(keys: [.downArrow, .upArrow]) { press in
+                guard editing == nil, press.modifiers.isEmpty else { return .ignored }
+                moveSelection(by: press.key == .downArrow ? 1 : -1, in: reading)
+                return .handled
+            }
+            .onKeyPress(keys: [.delete], phases: .down) { press in
+                guard editing == nil, press.modifiers.isEmpty || press.modifiers == .command,
+                    let block = selectedBlock(in: reading)
+                else { return .ignored }
+                toggleRemoved(block)
+                return .handled
+            }
+            .onKeyPress(.return, phases: .down) { _ in
+                guard editing == nil, let block = selectedBlock(in: reading) else { return .ignored }
+                startEditing(block)
+                return .handled
+            }
+            .onKeyPress(.escape, phases: .down) { _ in
+                guard editing == nil, selection != nil else { return .ignored }
+                selection = nil
+                return .handled
+            }
     }
 
     private func pageHeader(_ page: Int, scanned: Bool) -> some View {
@@ -289,7 +322,12 @@ struct ReviewView: View {
             markedWord: markedWord(in: block),
             underlinesUnknownWords: underlined, knownWords: library.dictionary, chapter: chapter,
             found: found, currentFound: currentFound,
-            onSelect: { select(block, movingPDF: true) },
+            onSelect: {
+                select(block, movingPDF: true)
+                // So the arrow keys work straight after a click. Not while a block is being
+                // edited, which would take the keyboard away from its editor.
+                if editing == nil { listFocused = true }
+            },
             onSetKind: { kind in change("Change Type") { library.update(readingID) { $0.setKind(kind, block: block.id) } } },
             onSetChapterStart: { starts in
                 change(starts ? "Start Chapter" : "Remove Chapter Break") {
@@ -319,12 +357,7 @@ struct ReviewView: View {
                 }
             },
             onEditDictionary: { editingDictionary = true },
-            onToggleRemoved: {
-                change(block.isRemoved ? "Restore" : "Remove") {
-                    library.update(readingID) { $0.setRemoved(!block.isRemoved, block: block.id) }
-                    library.recheck(readingID, page: block.page)
-                }
-            },
+            onToggleRemoved: { toggleRemoved(block) },
             onEdit: { startEditing(block) },
             onRevert: {
                 change("Go Back to Original Text") {
@@ -342,7 +375,7 @@ struct ReviewView: View {
                 startEditing(added)
                 if let before { addedBefore = (id, before) }
             },
-            onDelete: { change("Delete") { library.update(readingID) { $0.deleteAddedBlock(block.id) } } },
+            onDelete: { deleteAdded(block) },
             onDismissFlag: {
                 change("Looks Fine") { library.update(readingID) { $0.setIgnored(true, check: .flag(block.id)) } }
             },
@@ -384,6 +417,35 @@ struct ReviewView: View {
         guard let block = reading.blocks.first(where: { $0.id == blockID }) else { return }
         select(block, movingPDF: true)
         scrollTarget = block.id
+    }
+
+    private func selectedBlock(in reading: Reading) -> Block? {
+        selection.flatMap { id in reading.blocks.first { $0.id == id } }
+    }
+
+    /// Selects the next or previous block, scrolling the text and the PDF to it.
+    private func moveSelection(by step: Int, in reading: Reading) {
+        guard let id = reading.blockID(movingFrom: selection, by: step),
+            let block = reading.blocks.first(where: { $0.id == id })
+        else { return }
+        select(block, movingPDF: true)
+        scrollTarget = id
+    }
+
+    /// What the block's Remove, Restore or, for added text, Delete button does.
+    private func toggleRemoved(_ block: Block) {
+        if block.addedByUser {
+            deleteAdded(block)
+            return
+        }
+        change(block.isRemoved ? "Restore" : "Remove") {
+            library.update(readingID) { $0.setRemoved(!block.isRemoved, block: block.id) }
+            library.recheck(readingID, page: block.page)
+        }
+    }
+
+    private func deleteAdded(_ block: Block) {
+        change("Delete") { library.update(readingID) { $0.deleteAddedBlock(block.id) } }
     }
 
     private func select(_ block: Block, movingPDF: Bool) {
@@ -541,6 +603,7 @@ struct ReviewView: View {
         let before = addedBefore?.block == block.id ? addedBefore?.reading : nil
         editing = nil
         addedBefore = nil
+        listFocused = true
         if block.addedByUser && text.isEmpty {
             library.update(readingID) { $0.deleteAddedBlock(block.id) }
             return
@@ -554,9 +617,26 @@ struct ReviewView: View {
     private func cancelEditing(_ block: Block) {
         editing = nil
         addedBefore = nil
+        listFocused = true
         if block.addedByUser && block.text.isEmpty {
             library.update(readingID) { $0.deleteAddedBlock(block.id) }
         }
+    }
+}
+
+extension Reading {
+    /// The block `step` places from `current` in the order Review lists them, page by page.
+    /// With nothing selected, or a block that is gone, moving down starts at the first block
+    /// and moving up at the last. Nil past either end.
+    func blockID(movingFrom current: UUID?, by step: Int) -> UUID? {
+        let ordered = blocks.enumerated()
+            .sorted { ($0.element.page, $0.offset) < ($1.element.page, $1.offset) }
+            .map(\.element.id)
+        guard let current, let index = ordered.firstIndex(of: current) else {
+            return step > 0 ? ordered.first : ordered.last
+        }
+        let target = index + step
+        return ordered.indices.contains(target) ? ordered[target] : nil
     }
 }
 
