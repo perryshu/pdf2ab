@@ -422,6 +422,32 @@ enum LibraryError: LocalizedError {
     }
 }
 
+/// Where Review was left for a reading, so reopening it returns there. Kept in user defaults
+/// rather than the reading's file so moving around never rewrites the reading or becomes an
+/// undo step, and losing it only means starting at the top.
+struct ReviewPosition: Codable, Equatable {
+    var blockID: UUID?
+    var pdfPage: Int
+    /// Nil when the PDF fits the width.
+    var pdfScale: Double?
+
+    private static func key(_ readingID: UUID) -> String { "reviewPosition.\(readingID.uuidString)" }
+
+    static func load(for readingID: UUID, from defaults: UserDefaults = .standard) -> ReviewPosition? {
+        guard let data = defaults.data(forKey: key(readingID)) else { return nil }
+        return try? JSONDecoder().decode(ReviewPosition.self, from: data)
+    }
+
+    func save(for readingID: UUID, to defaults: UserDefaults = .standard) {
+        guard let data = try? JSONEncoder().encode(self) else { return }
+        defaults.set(data, forKey: Self.key(readingID))
+    }
+
+    static func forget(_ readingID: UUID, in defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: key(readingID))
+    }
+}
+
 /// The readings saved in Application Support, one folder each with the PDF and its JSON.
 @MainActor @Observable final class Library {
     private(set) var readings: [Reading] = []
@@ -530,6 +556,7 @@ enum LibraryError: LocalizedError {
             }
         }
         readings.removeAll { $0.id == id }
+        ReviewPosition.forget(id)
     }
 
     func audioFolder(for id: UUID) -> URL {

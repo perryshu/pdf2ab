@@ -23,6 +23,8 @@ struct ReviewView: View {
     @State private var renamingChapter: Reading.ChapterMark?
     @State private var chapterName = ""
     @State private var editingDictionary = false
+    /// False until the saved position is back, so the PDF's first layout does not overwrite it.
+    @State private var positionRestored = false
 
     var body: some View {
         if let reading = library.reading(readingID) {
@@ -42,6 +44,15 @@ struct ReviewView: View {
                     .frame(minWidth: 420, idealWidth: 640)
             }
             .navigationTitle(reading.title)
+            .task { await restorePosition(selectingBlock: true) }
+            .onChange(of: showsPDF) { _, shows in
+                if shows { Task { await restorePosition(selectingBlock: false) } }
+            }
+            .onChange(of: selection) { savePosition() }
+            .onChange(of: pdfControls.page) { savePosition() }
+            .onChange(of: pdfControls.scale) { savePosition() }
+            .onChange(of: pdfControls.fitsWidth) { savePosition() }
+            .onDisappear { savePosition() }
             .sheet(isPresented: $editingDictionary) { DictionaryView() }
             .alert(
                 "Rename Chapter",
@@ -237,6 +248,34 @@ struct ReviewView: View {
     }
 
     // MARK: - Actions
+
+    /// Returns to where this reading was left. The PDF only keeps a page it is sent to once
+    /// it has been laid out, hence the short wait.
+    private func restorePosition(selectingBlock: Bool) async {
+        positionRestored = false
+        let saved = ReviewPosition.load(for: readingID)
+        if selectingBlock, let id = saved?.blockID,
+            let block = library.reading(readingID)?.blocks.first(where: { $0.id == id })
+        {
+            select(block, movingPDF: false)
+            scrollTarget = block.id
+        }
+        try? await Task.sleep(for: .milliseconds(100))
+        if let saved { pdfControls.restore(page: saved.pdfPage, scale: saved.pdfScale.map { CGFloat($0) }) }
+        positionRestored = true
+    }
+
+    private func savePosition() {
+        guard positionRestored else { return }
+        var position = ReviewPosition.load(for: readingID) ?? ReviewPosition(blockID: nil, pdfPage: 0)
+        position.blockID = selection
+        // While the PDF is hidden its page and zoom are unknown, so the saved ones stay.
+        if pdfControls.view != nil {
+            position.pdfPage = pdfControls.page
+            position.pdfScale = pdfControls.fitsWidth ? nil : Double(pdfControls.scale)
+        }
+        position.save(for: readingID)
+    }
 
     private func jump(to blockID: UUID, in reading: Reading) {
         guard let block = reading.blocks.first(where: { $0.id == blockID }) else { return }
@@ -731,12 +770,27 @@ struct PDFFocus: Equatable {
     var page = 0
     var pageCount = 0
     var fitsWidth = true
+    var scale: CGFloat = 1
 
     func update() {
         guard let view, let document = view.document else { return }
         pageCount = document.pageCount
         if let current = view.currentPage { page = document.index(for: current) }
         fitsWidth = view.autoScales
+        scale = view.scaleFactor
+    }
+
+    /// Returns to a page and zoom saved earlier. A nil scale fits the width.
+    func restore(page index: Int, scale: CGFloat?) {
+        guard let view else { return }
+        if let scale {
+            view.autoScales = false
+            view.scaleFactor = scale
+        } else {
+            view.autoScales = true
+        }
+        go(toPage: index)
+        update()
     }
 
     func go(toPage index: Int) {
