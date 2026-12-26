@@ -317,6 +317,15 @@ struct Reading: Codable, Identifiable, Sendable {
     /// After an edit, a page that no longer looks damaged leaves its issue; an issue with no
     /// pages left is fixed.
     mutating func recheck(page: Int, count: Quality.PageCount) {
+        // A doubtful line is dealt with once its words are no longer read aloud: edited or
+        // removed, and back if they are restored. Its last word is left out because joining
+        // lines can change it.
+        let spoken = blocks.filter { $0.page == page && !$0.isRemoved }.map(\.currentText).joined(separator: " ")
+        for index in issues.indices where issues[index].status != .ignored && issues[index].pages == [page] {
+            guard case .doubtfulLine(let text) = issues[index].kind else { continue }
+            let start = text.split(whereSeparator: \.isWhitespace).dropLast().joined(separator: " ")
+            issues[index].status = spoken.contains(start.isEmpty ? text : start) ? .open : .fixed
+        }
         guard !Quality.isDamaged(count) else { return }
         for index in issues.indices
         where issues[index].kind == .damagedPages && issues[index].status != .fixed && issues[index].pages.contains(page) {

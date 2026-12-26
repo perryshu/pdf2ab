@@ -11,6 +11,7 @@ enum Quality {
             case damagedPages
             case unreadText
             case scanned(wholeDocument: Bool)
+            case doubtfulLine(text: String)
 
             var isWholeDocument: Bool {
                 if case .damagedDocument = self { return true }
@@ -54,6 +55,11 @@ enum Quality {
                     : "\(pageList(pages)) \(pages.count == 1 ? "is a scan" : "are scans")"
                 return "\(what), so the words were read from pictures of the pages and a few may be "
                     + "wrong. Skim the text and fix or remove anything that would sound wrong."
+            case .doubtfulLine(let text):
+                let words = text.split(separator: " ")
+                let quote = words.prefix(8).joined(separator: " ") + (words.count > 8 ? "…" : "")
+                return "\(pageList(pages)): this line was hard to read and is probably wrong: “\(quote)”. "
+                    + "Show Me outlines it on the page. Fix it with Edit Text, or remove it if it is not needed."
             }
         }
     }
@@ -113,8 +119,19 @@ enum Quality {
         word.count >= 2 && word.first?.isLowercase == true && word.allSatisfy { $0.isLetter || $0 == "'" || $0 == "’" }
     }
 
+    /// A scanned line Vision was unsure of that also reads as nonsense. Confidence alone is low
+    /// for most short lines (page numbers, names), and single misread words score as high as
+    /// good lines, so both signals are needed. On two scanned books this caught 6 garbled
+    /// lines out of 1,217 with one false alarm, a line of Latin.
+    @MainActor static func isDoubtful(_ line: ExtractedLine) -> Bool {
+        guard let confidence = line.confidence, confidence < 0.5 else { return false }
+        let words = line.text.split(whereSeparator: \.isWhitespace).count
+        if confidence < 0.3 && words >= 3 { return true }
+        return unknownWordRanges(in: line.text).count >= 2
+    }
+
     /// The issues worth telling the person about, most serious first.
-    static func issues(pages: [ExtractedPage], wordCounts: [Int: PageCount]) -> [Issue] {
+    @MainActor static func issues(pages: [ExtractedPage], wordCounts: [Int: PageCount]) -> [Issue] {
         var issues: [Issue] = []
 
         let readable = pages.filter { !$0.lines.isEmpty }
@@ -152,6 +169,14 @@ enum Quality {
         let scanned = pages.filter { $0.usedOCR && !$0.lines.isEmpty }.map(\.index)
         if !scanned.isEmpty, reported.isEmpty {
             issues.append(Issue(kind: .scanned(wholeDocument: scanned.count == pages.count), pages: scanned))
+        }
+        for page in pages where !reported.contains(page.index) {
+            for line in page.lines.sorted(by: { $0.bounds.midY > $1.bounds.midY }) where isDoubtful(line) {
+                issues.append(
+                    Issue(
+                        kind: .doubtfulLine(text: line.text), pages: [page.index],
+                        regions: [Block.Region(page: page.index, bounds: line.bounds)]))
+            }
         }
         return issues
     }

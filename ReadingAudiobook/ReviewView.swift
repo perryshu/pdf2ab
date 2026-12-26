@@ -166,7 +166,10 @@ struct ReviewView: View {
                 chapterName = chapter.mark.title
                 renamingChapter = chapter.mark
             },
-            onToggleRemoved: { library.update(readingID) { $0.setRemoved(!block.isRemoved, block: block.id) } },
+            onToggleRemoved: {
+                library.update(readingID) { $0.setRemoved(!block.isRemoved, block: block.id) }
+                library.recheck(readingID, page: block.page)
+            },
             onEdit: { startEditing(block) },
             onRevert: {
                 library.update(readingID) { $0.revertText(block: block.id) }

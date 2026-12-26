@@ -11,6 +11,8 @@ struct ExtractedLine: Hashable, Sendable {
     var isBold: Bool
     /// Pieces cut from the same printed line share a row number.
     var row: Int
+    /// How sure Vision was of a scanned line, 0 to 1. Nil for a PDF's own text.
+    var confidence: Double? = nil
 }
 
 struct ExtractedPage: Sendable {
@@ -333,8 +335,8 @@ enum PDFExtractor {
                 for line in paragraph.lines { paragraphHeight[line] = median }
             }
             for line in observation.document.text.lines {
-                let text = (line.topCandidates(1).first?.string ?? line.transcript)
-                    .trimmingCharacters(in: .whitespaces)
+                let candidate = line.topCandidates(1).first
+                let text = (candidate?.string ?? line.transcript).trimmingCharacters(in: .whitespaces)
                 guard !text.isEmpty else { continue }
                 let box = line.boundingBox.toImageCoordinates(pageSize, origin: .lowerLeft)
                 // OCR has no font size; the line height is a consistent stand-in within a page.
@@ -343,7 +345,9 @@ enum PDFExtractor {
                 if let median = paragraphHeight[line], abs(height - median) <= median * 0.15 { size = median }
                 let bounds = CGRect(x: box.minX, y: box.midY - height / 2, width: box.width, height: height)
                 lines.append(
-                    ExtractedLine(text: text, bounds: bounds, fontSize: size, isBold: false, row: lines.count))
+                    ExtractedLine(
+                        text: text, bounds: bounds, fontSize: size, isBold: false, row: lines.count,
+                        confidence: candidate.map { Double($0.confidence) }))
             }
         }
         return lines

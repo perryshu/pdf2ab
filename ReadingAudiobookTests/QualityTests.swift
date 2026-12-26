@@ -46,7 +46,7 @@ private let damaged = [
         #expect(found.first?.message.hasPrefix("Page 3 has many words") == true)
     }
 
-    @Test func unreadTextIsReportedWithItsArea() {
+    @MainActor @Test func unreadTextIsReportedWithItsArea() {
         let area = CGRect(x: 72, y: 300, width: 400, height: 40)
         var pages = (0..<3).map { ExtractedPage(index: $0, bounds: .zero, lines: [line], usedOCR: true) }
         pages[1].unreadRegions = [area]
@@ -56,7 +56,7 @@ private let damaged = [
         #expect(found.first?.message.hasPrefix("Page 2 has printed text that could not be read") == true)
     }
 
-    @Test func scansGetANote() {
+    @MainActor @Test func scansGetANote() {
         var pages = (0..<3).map { ExtractedPage(index: $0, bounds: .zero, lines: [line], usedOCR: false) }
         pages[2].usedOCR = true
         let found = Quality.issues(pages: pages, wordCounts: [:])
@@ -72,7 +72,53 @@ private let damaged = [
             Quality.issues(pages: allScanned, wordCounts: [:]).first?.message.hasPrefix("This PDF is a scan") == true)
     }
 
-    @Test func rulesUseThresholdsAndMinimums() {
+    /// Lines Vision was unsure of are listed only when they also read as nonsense; short
+    /// unsure lines such as page numbers and names are not.
+    @MainActor @Test func doubtfulScanLinesAreListedAndClearedWhenFixed() {
+        func scanned(_ text: String, _ confidence: Double, y: Double) -> ExtractedLine {
+            ExtractedLine(
+                text: text, bounds: CGRect(x: 72, y: y, width: 400, height: 12), fontSize: 12, isBold: false, row: 0,
+                confidence: confidence)
+        }
+        let garbled = scanned("hey diesely che loythe arus lighs as frith thomdis an inherent", 0.16, y: 600)
+        let nonsense = scanned("rome must noty prefore, himit the extent prophe validity", 0.41, y: 580)
+        #expect(Quality.isDoubtful(garbled))
+        #expect(Quality.isDoubtful(nonsense))
+        #expect(!Quality.isDoubtful(scanned("BRUCE WALTKE", 0.39, y: 0)))
+        #expect(!Quality.isDoubtful(scanned("24", 0.2, y: 0)))
+        #expect(!Quality.isDoubtful(scanned("the Psalms restify to their influence upon Israel", 0.6, y: 0)))
+        #expect(!Quality.isDoubtful(line))
+
+        let page = ExtractedPage(
+            index: 0, bounds: CGRect(x: 0, y: 0, width: 612, height: 792), lines: [nonsense, garbled], usedOCR: true)
+        let found = Quality.issues(pages: [page], wordCounts: [:]).filter {
+            if case .doubtfulLine = $0.kind { return true }
+            return false
+        }
+        // Top of the page first.
+        #expect(found.map { $0.kind } == [.doubtfulLine(text: garbled.text), .doubtfulLine(text: nonsense.text)])
+        #expect(found.first?.regions?.first?.bounds == garbled.bounds)
+        #expect(found.first?.message.hasPrefix("Page 1: this line was hard to read") == true)
+
+        var reading = Reading(
+            title: "Scan", pageCount: 1, scannedPages: [0],
+            blocks: [
+                Block(page: 0, bounds: .zero, fontSize: 12, text: garbled.text, kind: .paragraph),
+                Block(page: 0, bounds: .zero, fontSize: 12, text: nonsense.text, kind: .paragraph),
+            ],
+            issues: found)
+        reading.setText("They decided to live as faithful people.", block: reading.blocks[0].id)
+        reading.recheck(page: 0, count: Quality.PageCount())
+        #expect(reading.issues.map { $0.status } == [.fixed, .open])
+        reading.setRemoved(true, block: reading.blocks[1].id)
+        reading.recheck(page: 0, count: Quality.PageCount())
+        #expect(reading.issues.map { $0.status } == [.fixed, .fixed])
+        reading.setRemoved(false, block: reading.blocks[1].id)
+        reading.recheck(page: 0, count: Quality.PageCount())
+        #expect(reading.issues.map { $0.status } == [.fixed, .open])
+    }
+
+    @MainActor @Test func rulesUseThresholdsAndMinimums() {
         let pages = (0..<4).map { ExtractedPage(index: $0, bounds: .zero, lines: [line], usedOCR: false) }
         func count(_ words: Int, _ unknown: Int) -> Quality.PageCount { .init(words: words, unknown: unknown) }
 
@@ -84,7 +130,7 @@ private let damaged = [
         #expect(Quality.issues(pages: pages, wordCounts: [0: count(300, 30), 1: count(100, 10)]).map(\.pages) == [[]])
     }
 
-    @Test func mostlyEmptyScanIsReported() {
+    @MainActor @Test func mostlyEmptyScanIsReported() {
         let pages = (0..<5).map { ExtractedPage(index: $0, bounds: .zero, lines: $0 < 2 ? [line] : [], usedOCR: true) }
         let found = Quality.issues(pages: pages, wordCounts: [:])
         #expect(found.map(\.pages) == [[2, 3, 4]])
