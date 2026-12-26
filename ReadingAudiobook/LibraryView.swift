@@ -25,6 +25,18 @@ struct LibraryView: View {
     @State private var trashing: Reading?
     @State private var duplicate: Duplicate?
     @State private var editingDictionary = false
+    /// Things left to check in each reading, worked out after the row appears because spell
+    /// checking a long scan can take a moment.
+    @State private var checkCounts: [UUID: Int] = [:]
+
+    /// What the number of things to check depends on, so it is worked out again only when one changes.
+    private struct CheckCountInputs: Equatable {
+        var blocks: [Block]
+        var issues: [Quality.Issue]
+        var scannedPages: [Int]
+        var ignoredWords: Set<String>?
+        var dictionary: Set<String>
+    }
 
     /// A PDF being added that matches a reading already in the list, waiting for a choice.
     private struct Duplicate {
@@ -254,8 +266,16 @@ struct LibraryView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(reading.title)
                         .font(.headline)
-                    Text("\(reading.pageCount) pages · added \(reading.added.formatted(date: .abbreviated, time: .omitted))")
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 0) {
+                        Text("\(reading.pageCount) pages · added \(reading.added.formatted(date: .abbreviated, time: .omitted))")
+                            .foregroundStyle(.secondary)
+                        if let count = checkCounts[reading.id], count > 0 {
+                            Text(" · ")
+                                .foregroundStyle(.secondary)
+                            Text(count == 1 ? "1 thing to check" : "\(count) things to check")
+                                .foregroundStyle(.orange)
+                        }
+                    }
                 }
                 Spacer()
                 Image(systemName: "chevron.right")
@@ -265,6 +285,13 @@ struct LibraryView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .task(
+            id: CheckCountInputs(
+                blocks: reading.blocks, issues: reading.issues, scannedPages: reading.scannedPages,
+                ignoredWords: reading.ignoredWords, dictionary: library.dictionary)
+        ) {
+            checkCounts[reading.id] = reading.allCheckItems(known: library.dictionary).count { !$0.isIgnored }
+        }
     }
 
     /// Adds PDFs one after another. PDFs dropped while others are being added join the queue.

@@ -330,6 +330,17 @@ struct Reading: Codable, Identifiable, Sendable {
         }
     }
 
+    /// Everything in Review's list of things to check: the reading's problems, then words on
+    /// scanned pages that may be misread. Once there are words to check, the general note that
+    /// the PDF is a scan says nothing more.
+    @MainActor func allCheckItems(known: Set<String>) -> [CheckItem] {
+        let words = checkItems(
+            for: Quality.wordChecks(in: blocks, scannedPages: Set(scannedPages), known: known))
+        var items = checkItems
+        if words.contains(where: { !$0.isIgnored }) { items.removeAll(where: \.isScanNote) }
+        return items + words
+    }
+
     /// Changes a misread word everywhere it is read from a scanned page, as a whole word or
     /// with an ending such as "’s". Returns the pages changed.
     mutating func replaceScannedWord(_ word: String, with replacement: String) -> Set<Int> {
