@@ -4,6 +4,7 @@ import SwiftUI
 struct ReadingAudiobookApp: App {
     @State private var library = Library()
     @State private var preview = SpeechPreview()
+    @State private var help = HelpCenter()
 
     var body: some Scene {
         // One window: there is only ever one thing to look at.
@@ -11,8 +12,18 @@ struct ReadingAudiobookApp: App {
             ContentView()
                 .environment(library)
                 .environment(preview)
+                .environment(help)
         }
         .defaultSize(width: 1280, height: 820)
+        .commands { HelpCommands() }
+
+        Window("Reading Audiobook Help", id: "help") {
+            HelpView()
+                .environment(library)
+                .environment(preview)
+                .environment(help)
+        }
+        .defaultSize(width: 1000, height: 720)
     }
 }
 
@@ -37,6 +48,10 @@ struct ContentView: View {
                 }
             }
         }
+        .overlay(alignment: .bottomTrailing) {
+            HelpButton(topic: helpTopic)
+                .padding(10)
+        }
         .alert(
             "Couldn’t save",
             isPresented: Binding(get: { library.saveError != nil }, set: { if !$0 { library.saveError = nil } })
@@ -45,5 +60,11 @@ struct ContentView: View {
         } message: {
             Text(library.saveError ?? "")
         }
+    }
+
+    /// The help topic for the screen showing.
+    private var helpTopic: HelpTopic {
+        guard let id = openReading, library.reading(id) != nil else { return .welcome }
+        return exporting ? .creating : .review
     }
 }
