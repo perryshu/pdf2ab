@@ -14,12 +14,12 @@ struct Speech: Sendable {
     }
 
     /// American voices only: the English pronunciation here is American, so British voices
-    /// would sound mixed. These are the ones Kokoro's makers rate best.
+    /// would sound mixed. These are the ones Kokoro's makers rate best (VOICES.md).
     static let voices = [
         Voice(id: "af_heart", name: "Heart", about: "Woman, warm. The clearest voice."),
         Voice(id: "af_bella", name: "Bella", about: "Woman, bright."),
-        Voice(id: "am_michael", name: "Michael", about: "Man, calm."),
-        Voice(id: "am_fenrir", name: "Fenrir", about: "Man, deeper."),
+        Voice(id: "am_michael", name: "Michael", about: "Man, calm and lower."),
+        Voice(id: "am_fenrir", name: "Fenrir", about: "Man, lighter."),
     ]
 
     /// A saved voice choice, or the default if it is no longer offered.
