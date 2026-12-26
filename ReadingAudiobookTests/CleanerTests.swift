@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 import Testing
 
 @testable import ReadingAudiobook
@@ -183,6 +184,32 @@ private func spoken(_ blocks: [Block]) -> String {
         #expect(spoken(result) == "Rural respondents rated the service slightly higher overall.")
         #expect(result.first?.removal == .table)
         #expect(result.contains { $0.removal == .table && $0.text.contains("Urban") })
+    }
+
+    /// Printed lines missing from what was read are found on the page image; a fully read
+    /// scan has none.
+    @Test func unreadLinesOnAScanAreFound() async throws {
+        let runs = TestPDF.lines(
+            [
+                "The first line of this scanned page is read without trouble.",
+                "A second line follows it with more of the same ordinary prose.",
+                "The third line is the one we pretend the recognizer skipped.",
+                "A fourth line closes the paragraph and the page as a whole.",
+            ], top: 690, size: 12, leading: 18)
+        let url = try TestPDF.makeScan(runs, name: "unread-scan")
+        let pages = try await PDFExtractor.extract(from: url)
+        #expect(pages.first?.unreadRegions == [])
+
+        let page = try #require(PDFDocument(url: url)?.page(at: 0))
+        let box = page.bounds(for: .mediaBox)
+        let image = try #require(
+            page.thumbnail(of: CGSize(width: box.width * 4, height: box.height * 4), for: .mediaBox)
+                .cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let read = try #require(pages.first?.lines).filter { !$0.text.contains("third") }.map(\.bounds)
+        let unread = PDFExtractor.unreadTextRegions(in: image, pageSize: box.size, read: read)
+        let third = runs[2]
+        #expect(unread.count == 1)
+        #expect(unread.first.map { $0.minY < third.y + 6 && $0.maxY > third.y } == true)
     }
 
     @Test func scannedPageIsReadWithOCR() async throws {

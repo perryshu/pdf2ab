@@ -178,6 +178,11 @@ struct ReviewView: View {
     }
 
     private func show(_ item: Reading.CheckItem, in reading: Reading) {
+        if let region = item.region {
+            selection = nil
+            pdfFocus = PDFFocus(page: region.page, rect: region.bounds, movesView: true)
+            return
+        }
         let block =
             item.blockID.flatMap { id in reading.blocks.first { $0.id == id } }
             ?? reading.blocks.first { $0.page == (item.page ?? 0) }

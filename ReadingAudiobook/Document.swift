@@ -171,7 +171,8 @@ struct Reading: Codable, Identifiable, Sendable {
 
         var id: Source
         var message: String
-        /// Where "Show me" goes: a block, or else the first page.
+        /// Where "Show me" goes: an area to outline, a block, or else the first page.
+        var region: Block.Region?
         var blockID: UUID?
         var page: Int?
         var isIgnored: Bool
@@ -181,14 +182,14 @@ struct Reading: Codable, Identifiable, Sendable {
     var checkItems: [CheckItem] {
         let problems = issues.filter { $0.status != .fixed }.map {
             CheckItem(
-                id: .issue($0.id), message: $0.message, blockID: nil, page: $0.pages.first,
+                id: .issue($0.id), message: $0.message, region: $0.regions?.first, blockID: nil, page: $0.pages.first,
                 isIgnored: $0.status == .ignored)
         }
         let flags = blocks.filter { $0.flag != nil && !$0.isRemoved }.map { block in
             let words = block.currentText.split(separator: " ").prefix(8).joined(separator: " ")
             return CheckItem(
                 id: .flag(block.id), message: "Page \(block.page + 1): \(block.flag ?? "") “\(words)…”",
-                blockID: block.id, page: block.page, isIgnored: block.flagDismissed)
+                region: nil, blockID: block.id, page: block.page, isIgnored: block.flagDismissed)
         }
         return problems + flags
     }

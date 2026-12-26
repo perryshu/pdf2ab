@@ -46,6 +46,16 @@ private let damaged = [
         #expect(found.first?.message.hasPrefix("Page 3 has many words") == true)
     }
 
+    @Test func unreadTextIsReportedWithItsArea() {
+        let area = CGRect(x: 72, y: 300, width: 400, height: 40)
+        var pages = (0..<3).map { ExtractedPage(index: $0, bounds: .zero, lines: [line], usedOCR: true) }
+        pages[1].unreadRegions = [area]
+        let found = Quality.issues(pages: pages, wordCounts: [:])
+        #expect(found.map(\.kind) == [.unreadText])
+        #expect(found.first?.regions == [Block.Region(page: 1, bounds: area)])
+        #expect(found.first?.message.hasPrefix("Page 2 has printed text that could not be read") == true)
+    }
+
     @Test func rulesUseThresholdsAndMinimums() {
         let pages = (0..<4).map { ExtractedPage(index: $0, bounds: .zero, lines: [line], usedOCR: false) }
         func count(_ words: Int, _ unknown: Int) -> Quality.PageCount { .init(words: words, unknown: unknown) }

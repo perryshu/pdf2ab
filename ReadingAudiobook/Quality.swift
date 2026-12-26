@@ -9,6 +9,7 @@ enum Quality {
             case unreadablePages(readable: Int, total: Int)
             case damagedDocument(oneWordIn: Int)
             case damagedPages
+            case unreadText
 
             var isWholeDocument: Bool {
                 if case .damagedDocument = self { return true }
@@ -25,6 +26,8 @@ enum Quality {
         /// Page indexes the issue is about; empty when it is about the whole document.
         var pages: [Int]
         var status = Status.open
+        /// Areas of the pages to outline. Optional so readings saved before it still open.
+        var regions: [Block.Region]?
 
         var message: String {
             switch kind {
@@ -40,6 +43,10 @@ enum Quality {
                 return "\(pageList(pages)) \(pages.count == 1 ? "has" : "have") many words that are not real "
                     + "words, probably from a poor scan. Check \(pages.count == 1 ? "it" : "them") and fix "
                     + "or remove anything that would sound wrong. Unknown words are underlined in red."
+            case .unreadText:
+                return "\(pageList(pages)) \(pages.count == 1 ? "has" : "have") printed text that could not be "
+                    + "read, so it would be missing from the audiobook. Show Me outlines it. Type anything "
+                    + "missing with Add Text Below, or ignore this if it is only a picture or a mark."
             }
         }
     }
@@ -104,11 +111,20 @@ enum Quality {
         var issues: [Issue] = []
 
         let readable = pages.filter { !$0.lines.isEmpty }
+        var reported = Set<Int>()
         if pages.count >= 2, readable.count * 2 < pages.count {
+            let empty = pages.filter(\.lines.isEmpty).map(\.index)
+            reported.formUnion(empty)
+            issues.append(Issue(kind: .unreadablePages(readable: readable.count, total: pages.count), pages: empty))
+        }
+        let unread = pages.filter { !$0.unreadRegions.isEmpty && !reported.contains($0.index) }
+        if !unread.isEmpty {
             issues.append(
                 Issue(
-                    kind: .unreadablePages(readable: readable.count, total: pages.count),
-                    pages: pages.filter(\.lines.isEmpty).map(\.index)))
+                    kind: .unreadText, pages: unread.map(\.index),
+                    regions: unread.flatMap { page in
+                        page.unreadRegions.map { Block.Region(page: page.index, bounds: $0) }
+                    }))
         }
 
         let checked = wordCounts.filter { $0.value.words >= minimumPageWords }

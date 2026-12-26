@@ -18,6 +18,8 @@ struct ExtractedPage: Sendable {
     var bounds: CGRect
     var lines: [ExtractedLine]
     var usedOCR: Bool
+    /// Printed text on a scanned page that could not be read, in PDF points.
+    var unreadRegions: [CGRect] = []
 }
 
 enum ExtractionError: LocalizedError {
@@ -57,7 +59,7 @@ enum PDFExtractor {
                 pages.append(
                     ExtractedPage(index: index, bounds: page.bounds(for: .mediaBox), lines: textLines, usedOCR: false))
             } else if let (bounds, image) = renderForOCR(page) {
-                var ocrLines = try await recognizeText(in: image, pageSize: bounds.size)
+                var (ocrLines, unread) = try await readScan(image, pageSize: bounds.size)
                 var pageBounds = bounds
                 // Vision measures from the image corner; page space may not start at zero.
                 if page.rotation % 360 == 0 {
@@ -66,8 +68,11 @@ enum PDFExtractor {
                     for index in ocrLines.indices {
                         ocrLines[index].bounds = ocrLines[index].bounds.offsetBy(dx: box.minX, dy: box.minY)
                     }
+                    unread = unread.map { $0.offsetBy(dx: box.minX, dy: box.minY) }
                 }
-                pages.append(ExtractedPage(index: index, bounds: pageBounds, lines: ocrLines, usedOCR: true))
+                pages.append(
+                    ExtractedPage(
+                        index: index, bounds: pageBounds, lines: ocrLines, usedOCR: true, unreadRegions: unread))
             }
             progress(index + 1, document.pageCount)
         }
@@ -270,6 +275,46 @@ enum PDFExtractor {
         return (CGRect(origin: .zero, size: size), cgImage)
     }
 
+    /// Reads a page image, then re-reads each band of printed text Vision skipped from a crop
+    /// of the page, which it usually reads. Returns the lines and the regions still unread.
+    static func readScan(_ image: CGImage, pageSize: CGSize) async throws -> (lines: [ExtractedLine], unread: [CGRect]) {
+        var lines = try await recognizeText(in: image, pageSize: pageSize)
+        let missed = unreadTextRegions(in: image, pageSize: pageSize, read: lines.map(\.bounds))
+        guard !missed.isEmpty else { return (lines, []) }
+
+        let page = CGRect(origin: .zero, size: pageSize)
+        let left = lines.map(\.bounds.minX).min() ?? 0
+        let right = lines.map(\.bounds.maxX).max() ?? pageSize.width
+        let scale = Double(image.width) / pageSize.width
+        for region in missed {
+            try Task.checkCancellation()
+            // The whole text column with a margin, so words cut at the region's edge are read whole.
+            let margin = max(region.height * 0.2, 6)
+            let minX = min(left, region.minX) - margin, maxX = max(right, region.maxX) + margin
+            let area = CGRect(x: minX, y: region.minY - margin, width: maxX - minX, height: region.height + margin * 2)
+                .intersection(page)
+            let pixels = CGRect(
+                x: area.minX * scale, y: (pageSize.height - area.maxY) * scale, width: area.width * scale,
+                height: area.height * scale
+            ).integral
+            guard !area.isEmpty, let crop = image.cropping(to: pixels) else { continue }
+            for var line in try await recognizeText(in: crop, pageSize: area.size) {
+                line.bounds = line.bounds.offsetBy(dx: area.minX, dy: area.minY)
+                // The margin can take in parts of lines already read.
+                let alreadyRead = lines.contains { existing in
+                    let overlap = existing.bounds.intersection(line.bounds)
+                    let smaller = min(existing.bounds.width * existing.bounds.height, line.bounds.width * line.bounds.height)
+                    return !overlap.isNull && overlap.width * overlap.height > smaller * 0.5
+                }
+                if !alreadyRead {
+                    line.row = lines.count
+                    lines.append(line)
+                }
+            }
+        }
+        return (lines, unreadTextRegions(in: image, pageSize: pageSize, read: lines.map(\.bounds)))
+    }
+
     static func recognizeText(in image: CGImage, pageSize: CGSize) async throws -> [ExtractedLine] {
         var request = RecognizeDocumentsRequest()
         request.textRecognitionOptions.recognitionLanguages = [Locale.Language(identifier: "en-US")]
@@ -302,6 +347,128 @@ enum PDFExtractor {
             }
         }
         return lines
+    }
+
+    // MARK: - Text Vision did not read
+
+    /// Bands of printed text on the page image that no recognized line covers, in page points.
+    /// Vision sometimes skips whole lines of clear text, so the ink is checked directly: each
+    /// band of ink shaped like a line of text should mostly fall inside a recognized line.
+    static func unreadTextRegions(in image: CGImage, pageSize: CGSize, read: [CGRect]) -> [CGRect] {
+        // Half the render resolution is plenty to see lines of text.
+        let width = image.width / 2, height = image.height / 2
+        guard width > 0, height > 0, pageSize.width > 0 else { return [] }
+        var pixels = [UInt8](repeating: 255, count: width * height)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard
+                let context = CGContext(
+                    data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+            else { return false }
+            context.setFillColor(gray: 1, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return [] }
+        let scale = Double(width) / pageSize.width  // pixels per point
+        func isInk(_ x: Int, _ y: Int) -> Bool { pixels[y * width + x] < 128 }
+
+        // Scanner shadows and page edges run the height of the page; they are not text.
+        var ignoredColumn = [Bool](repeating: false, count: width)
+        for x in 0..<width {
+            var count = 0
+            for y in 0..<height where isInk(x, y) { count += 1 }
+            ignoredColumn[x] = count > height / 2
+        }
+
+        let heights = read.map(\.height).sorted()
+        let lineHeight = max((heights.isEmpty ? 10 : heights[heights.count / 2]) * scale, 4)
+        // Recognized lines in pixel rows from the top, padded a little.
+        let readBoxes = read.map { box in
+            CGRect(
+                x: box.minX * scale, y: (pageSize.height - box.maxY) * scale, width: box.width * scale,
+                height: box.height * scale
+            ).insetBy(dx: -lineHeight * 0.3, dy: -lineHeight * 0.3)
+        }
+
+        // Bands are found in vertical strips: across a whole page a slightly tilted scan's
+        // lines overlap and no white row separates them.
+        var unread: [CGRect] = []
+        let strips = 4
+        for strip in 0..<strips {
+            let left = width * strip / strips, right = width * (strip + 1) / strips
+            var rowInk = [Int](repeating: 0, count: height)
+            for y in 0..<height {
+                for x in left..<right where !ignoredColumn[x] && isInk(x, y) { rowInk[y] += 1 }
+            }
+            var y = 0
+            while y < height {
+                guard rowInk[y] >= 2 else {
+                    y += 1
+                    continue
+                }
+                let top = y
+                while y < height && (rowInk[y] >= 2 || (y + 1 < height && rowInk[y + 1] >= 2)) { y += 1 }
+                let bandHeight = y - top
+                // Lines of text, not specks, rules or pictures.
+                guard Double(bandHeight) >= lineHeight * 0.4, Double(bandHeight) <= lineHeight * 3 else { continue }
+
+                var columnInk = [Int](repeating: 0, count: width)
+                for row in top..<y {
+                    for x in left..<right where !ignoredColumn[x] && isInk(x, row) { columnInk[x] += 1 }
+                }
+                // Runs of ink along the band, joined across word gaps.
+                var x = left
+                while x < right {
+                    guard columnInk[x] > 0 else {
+                        x += 1
+                        continue
+                    }
+                    let start = x
+                    var lastInk = x
+                    while x < right && Double(x - lastInk) <= lineHeight * 1.5 {
+                        if columnInk[x] > 0 { lastInk = x }
+                        x += 1
+                    }
+                    let segmentWidth = lastInk + 1 - start
+                    let ink = columnInk[start...lastInk].reduce(0, +)
+                    let density = Double(ink) / Double(segmentWidth * bandHeight)
+                    // Letters and words break the ink up; a scan's dark edge or a rule does not.
+                    let breaks = (start...lastInk).dropFirst().count { columnInk[$0] > 0 && columnInk[$0 - 1] == 0 }
+                    guard Double(segmentWidth) >= lineHeight * 3, density >= 0.04, density <= 0.4,
+                        Double(breaks) >= Double(segmentWidth) / (lineHeight * 3)
+                    else { continue }
+
+                    var covered = 0
+                    for row in top..<y {
+                        for column in start...lastInk where !ignoredColumn[column] && isInk(column, row) {
+                            let point = CGPoint(x: Double(column) + 0.5, y: Double(row) + 0.5)
+                            if readBoxes.contains(where: { $0.contains(point) }) { covered += 1 }
+                        }
+                    }
+                    if Double(covered) < Double(ink) * 0.4 {
+                        unread.append(CGRect(x: start, y: top, width: segmentWidth, height: bandHeight))
+                    }
+                }
+            }
+        }
+
+        // Neighbouring unread lines form one region; back to page points.
+        var regions: [CGRect] = []
+        for box in unread.sorted(by: { $0.minY < $1.minY }) {
+            let near = box.insetBy(dx: -lineHeight, dy: -lineHeight * 1.5)
+            if let index = regions.lastIndex(where: { $0.intersects(near) }) {
+                regions[index] = regions[index].union(box)
+            } else {
+                regions.append(box)
+            }
+        }
+        return regions.map { box in
+            CGRect(
+                x: box.minX / scale, y: pageSize.height - box.maxY / scale, width: box.width / scale,
+                height: box.height / scale)
+        }
     }
 
     /// Height along the line's own left edge. On a slightly tilted scan the axis-aligned
