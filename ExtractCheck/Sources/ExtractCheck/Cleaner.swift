@@ -69,30 +69,56 @@ enum Cleaner {
         var lastLineIsFull: Bool
     }
 
+    /// Body size per page. Scans and OCR text layers vary in scale from page to page, and
+    /// their per-line sizes jitter, so each page with enough text is measured on its own by
+    /// a character-weighted median. Short pages use the size of the whole document.
     private struct BodySizes {
-        var text: Double
-        var ocr: Double
+        private var text: Double
+        private var ocr: Double
+        private var pages: [Int: Double] = [:]
 
         init(pages: [ExtractedPage]) {
-            text = Self.mostCommonSize(pages.filter { !$0.usedOCR })
-            ocr = Self.mostCommonSize(pages.filter(\.usedOCR))
-        }
-
-        func size(for page: ExtractedPage) -> Double { page.usedOCR ? ocr : text }
-
-        /// The size carrying the most characters, outside the top and bottom margins
-        /// so small running heads and footers on short pages cannot outweigh the body.
-        private static func mostCommonSize(_ pages: [ExtractedPage]) -> Double {
-            var weights: [Double: Int] = [:]
+            let textPages = pages.filter { !$0.usedOCR }, ocrPages = pages.filter(\.usedOCR)
+            text = Self.medianSize(of: Self.bodyLines(textPages), in: textPages)
+            ocr = Self.medianSize(of: Self.bodyLines(ocrPages), in: ocrPages)
             for page in pages {
-                let margin = page.bounds.height * marginFraction
-                for line in page.lines
-                where line.bounds.midY < page.bounds.maxY - margin && line.bounds.midY > page.bounds.minY + margin {
-                    weights[(line.fontSize * 2).rounded() / 2, default: 0] += line.text.count
+                let lines = Self.bodyLines([page])
+                if lines.reduce(0, { $0 + $1.text.count }) >= 600 {
+                    self.pages[page.index] = Self.medianSize(of: lines)
                 }
             }
-            return weights.max { $0.value < $1.value }?.key
-                ?? pages.flatMap(\.lines).map(\.fontSize).max() ?? 0
+        }
+
+        func size(for page: ExtractedPage) -> Double {
+            pages[page.index] ?? (page.usedOCR ? ocr : text)
+        }
+
+        /// Lines outside the top and bottom margins, so small running heads and footers on
+        /// short pages cannot outweigh the body.
+        private static func bodyLines(_ pages: [ExtractedPage]) -> [ExtractedLine] {
+            let inside = pages.flatMap { page in
+                let margin = page.bounds.height * marginFraction
+                return page.lines.filter {
+                    $0.bounds.midY < page.bounds.maxY - margin && $0.bounds.midY > page.bounds.minY + margin
+                }
+            }
+            return inside
+        }
+
+        /// With nothing outside the margins, the largest text is taken as the body.
+        private static func medianSize(of lines: [ExtractedLine], in pages: [ExtractedPage]) -> Double {
+            lines.isEmpty ? pages.flatMap(\.lines).map(\.fontSize).max() ?? 0 : medianSize(of: lines)
+        }
+
+        private static func medianSize(of lines: [ExtractedLine]) -> Double {
+            let sorted = lines.sorted { $0.fontSize < $1.fontSize }
+            let half = sorted.reduce(0) { $0 + $1.text.count } / 2
+            var count = 0
+            for line in sorted {
+                count += line.text.count
+                if count > half { return line.fontSize }
+            }
+            return sorted.last?.fontSize ?? 0
         }
     }
 
@@ -231,16 +257,55 @@ enum Cleaner {
         }
     }
 
-    /// Smaller text with no body-size text below it in the same horizontal span.
+    /// Smaller text with no body-size text below it in the same horizontal span, then any
+    /// numbered note under it. OCR measures note lines inconsistently, so a numbered line
+    /// does not count as body text below.
     private static func markFootnotes(_ entries: inout [Entry], page: ExtractedPage, bodySize: Double) {
-        let bodyLines = entries.filter { $0.role == .content && $0.line.fontSize >= bodySize * 0.95 }.map(\.line)
+        func overlaps(_ a: ExtractedLine, _ b: ExtractedLine) -> Bool {
+            a.bounds.minX < b.bounds.maxX && a.bounds.maxX > b.bounds.minX
+        }
+        let bodyLines = entries.filter {
+            $0.role == .content && $0.line.fontSize >= bodySize * 0.95 && $0.line.text.firstMatch(of: numberedNote) == nil
+        }.map(\.line)
         for index in entries.indices where entries[index].role == .content {
             let line = entries[index].line
             guard line.fontSize < bodySize * 0.9, line.bounds.midY < page.bounds.midY else { continue }
-            let bodyBelow = bodyLines.contains {
-                $0.bounds.midY < line.bounds.midY && $0.bounds.minX < line.bounds.maxX && $0.bounds.maxX > line.bounds.minX
-            }
+            let bodyBelow = bodyLines.contains { $0.bounds.midY < line.bounds.midY && overlaps($0, line) }
             if !bodyBelow { entries[index].role = .footnote }
+        }
+        let notes = entries.filter { $0.role == .footnote }.map(\.line)
+        for index in entries.indices where entries[index].role == .content {
+            let line = entries[index].line
+            if line.text.firstMatch(of: numberedNote) != nil,
+                notes.contains(where: { $0.bounds.midY > line.bounds.midY && overlaps($0, line) })
+            {
+                entries[index].role = .footnote
+            }
+        }
+
+        // A numbered note set off by a gap in the lower part of the page, with smaller text
+        // on average from there down. Catches notes whose single-line sizes are too noisy.
+        let candidates = entries.indices.filter { [.content, .footnote].contains(entries[$0].role) }
+        for index in candidates where entries[index].role == .content {
+            let line = entries[index].line
+            guard line.text.firstMatch(of: numberedNote) != nil,
+                line.bounds.midY < page.bounds.minY + page.bounds.height * 0.4
+            else { continue }
+            let above = candidates.map { entries[$0].line }
+                .filter { $0.bounds.midY > line.bounds.midY && overlaps($0, line) }
+                .min { $0.bounds.minY < $1.bounds.minY }
+            guard let above, above.bounds.minY - line.bounds.maxY > bodySize * 0.6 else { continue }
+            let zone = candidates.filter {
+                entries[$0].line.bounds.midY <= line.bounds.midY && overlaps(entries[$0].line, line)
+            }
+            let characters = zone.reduce(0) { $0 + entries[$1].line.text.count }
+            let weightedSize = zone.reduce(0.0) {
+                $0 + entries[$1].line.fontSize * Double(entries[$1].line.text.count)
+            } / Double(max(characters, 1))
+            if weightedSize < bodySize * 0.95 {
+                for note in zone { entries[note].role = .footnote }
+                break
+            }
         }
     }
 
@@ -338,8 +403,9 @@ enum Cleaner {
     // MARK: - Grouping lines into blocks
 
     nonisolated(unsafe) private static let listMarker =
-        /^(?:[•▪◦‣●○■□–—*-]|\(?\d{1,2}[.)]|\(?[a-zA-Z][.)])\s+/
+        /^(?:[•▪◦‣●○■□–—*-]\s+|\(?\d{1,2}[.)](?:\s+|(?=[A-Z]))|\(?[a-zA-Z][.)]\s+)/
     nonisolated(unsafe) private static let footnoteStart = /^(?:\d{1,3}|[*†‡§])\s*\S/
+    nonisolated(unsafe) private static let numberedNote = /^(?:\d{1,3}\.|[*†‡§])\s+\S/
     nonisolated(unsafe) private static let bareListMarker = /(?:\d{1,3}|[a-zA-Z]|[ivxIVX]{1,4})[.)]|[•▪◦‣●○■□–—*-]/
 
     private static func group(_ entries: [Entry]) -> [[Entry]] {
@@ -377,10 +443,17 @@ enum Cleaner {
         if entry.role == .table { return false }
 
         let size = max(line.fontSize, 1)
-        if abs(line.fontSize - prior.fontSize) > max(line.fontSize, prior.fontSize) * 0.1 { return true }
+        // OCR text layers vary sizes within a paragraph; a sentence running on in lowercase
+        // is the same block whatever its size.
+        let continuesSentence = !endsWithTerminalPunctuation(prior.text) && line.text.first?.isLowercase == true
+        if abs(line.fontSize - prior.fontSize) > max(line.fontSize, prior.fontSize) * 0.1, !continuesSentence {
+            return true
+        }
         if line.isBold != prior.isBold { return true }
         let gap = prior.bounds.minY - line.bounds.maxY
-        if gap > size * 0.6 || line.bounds.maxY > prior.bounds.maxY + size { return true }
+        // Glyph boxes hug the ink, so two short lines without descenders or ascenders at 1.5
+        // line spacing are about 0.8 of the size apart.
+        if gap > size * 0.85 || line.bounds.maxY > prior.bounds.maxY + size { return true }
         if line.text.firstMatch(of: listMarker) != nil { return true }
         // A title or heading wrapped over lines stays one block, even after "Part 1:" or an initial.
         if entry.isHeadingSize { return false }
@@ -432,7 +505,12 @@ enum Cleaner {
             let word = match.output.1.lowercased()
             removal = word == "table" ? .table : .figure
         } else if removal == nil {
-            if fontSize >= bodySize * 1.15 || (allBold && !bodyIsBold && wordCount <= 15 && lines.count <= 2) {
+            // OCR text layers can size a whole body paragraph larger; headings are short and
+            // never start mid-sentence.
+            let headingShape = wordCount <= 30 && !(text.first?.isLowercase ?? false)
+            if (fontSize >= bodySize * 1.15 && headingShape)
+                || (allBold && !bodyIsBold && wordCount <= 15 && lines.count <= 2)
+            {
                 kind = page.index == 0 && fontSize >= bodySize * 1.4 ? .title : .heading
             } else if text.firstMatch(of: listMarker) != nil {
                 kind = .listItem
@@ -487,24 +565,32 @@ enum Cleaner {
     /// skipping removed blocks (headers, footnotes) in between.
     private static func mergeContinuedParagraphs(_ drafts: [Draft], vocabulary: Vocabulary) -> [Draft] {
         var result: [Draft] = []
-        var openParagraph: Int?
+        var openBlock: Int?
         for draft in drafts {
             if draft.block.isRemoved {
                 result.append(draft)
                 continue
             }
-            guard draft.block.kind == .paragraph else {
-                openParagraph = nil
+            // A list item or quote that runs onto the next page continues as plain text there.
+            let continuable: Set<Block.Kind> = [.paragraph, .listItem, .quote]
+            guard continuable.contains(draft.block.kind) else {
+                openBlock = nil
                 result.append(draft)
                 continue
             }
-            if let index = openParagraph, continues(result[index], with: draft) {
+            // Text wrapped beside a picture is indented like a quote; a real quote does not
+            // start mid-sentence in lowercase.
+            let wrappedText = draft.block.kind == .quote && draft.block.text.first?.isLowercase == true
+            if let index = openBlock,
+                draft.block.kind == .paragraph || draft.block.kind == result[index].block.kind || wrappedText,
+                continues(result[index], with: draft)
+            {
                 result[index].block.text = vocabulary.join(result[index].block.text, draft.block.text)
                 result[index].lastLineIsFull = draft.lastLineIsFull
                 continue
             }
             result.append(draft)
-            openParagraph = result.count - 1
+            openBlock = result.count - 1
         }
         return result
     }

@@ -246,11 +246,12 @@ enum PDFExtractor {
 
     // MARK: - Scanned pages
 
-    /// Renders the page as displayed (rotation applied) at 3x, about 216 dpi.
+    /// Renders the page as displayed (rotation applied) at 4x, about 288 dpi. On a real
+    /// photocopied article Vision misread more at 3x and skipped whole lines at 5x.
     private static func renderForOCR(_ page: PDFPage) -> (CGRect, CGImage)? {
         let box = page.bounds(for: .mediaBox)
         let size = page.rotation % 180 == 0 ? box.size : CGSize(width: box.height, height: box.width)
-        let scale = 3.0
+        let scale = 4.0
         let image = page.thumbnail(of: CGSize(width: size.width * scale, height: size.height * scale), for: .mediaBox)
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
         return (CGRect(origin: .zero, size: size), cgImage)
@@ -264,17 +265,36 @@ enum PDFExtractor {
 
         var lines: [ExtractedLine] = []
         for observation in observations {
+            // Measured line height changes with the letters in the line (descenders, brackets),
+            // so lines close to their paragraph's median height take that median instead.
+            var paragraphHeight: [RecognizedTextObservation: Double] = [:]
+            for paragraph in observation.document.paragraphs {
+                let heights = paragraph.lines.map { lineHeight($0, pageSize: pageSize) }.sorted()
+                guard !heights.isEmpty else { continue }
+                let median = heights[heights.count / 2]
+                for line in paragraph.lines { paragraphHeight[line] = median }
+            }
             for line in observation.document.text.lines {
                 let text = (line.topCandidates(1).first?.string ?? line.transcript)
                     .trimmingCharacters(in: .whitespaces)
                 guard !text.isEmpty else { continue }
-                let bounds = line.boundingBox.toImageCoordinates(pageSize, origin: .lowerLeft)
+                let box = line.boundingBox.toImageCoordinates(pageSize, origin: .lowerLeft)
                 // OCR has no font size; the line height is a consistent stand-in within a page.
+                let height = min(Double(box.height), lineHeight(line, pageSize: pageSize))
+                var size = height
+                if let median = paragraphHeight[line], abs(height - median) <= median * 0.15 { size = median }
+                let bounds = CGRect(x: box.minX, y: box.midY - height / 2, width: box.width, height: height)
                 lines.append(
-                    ExtractedLine(
-                        text: text, bounds: bounds, fontSize: Double(bounds.height), isBold: false, row: lines.count))
+                    ExtractedLine(text: text, bounds: bounds, fontSize: size, isBold: false, row: lines.count))
             }
         }
         return lines
+    }
+
+    /// Height along the line's own left edge. On a slightly tilted scan the axis-aligned
+    /// box is taller than the line.
+    private static func lineHeight(_ line: RecognizedTextObservation, pageSize: CGSize) -> Double {
+        let top = line.topLeft.cgPoint, bottom = line.bottomLeft.cgPoint
+        return Double(hypot((top.x - bottom.x) * pageSize.width, (top.y - bottom.y) * pageSize.height))
     }
 }

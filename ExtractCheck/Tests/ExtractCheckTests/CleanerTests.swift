@@ -276,6 +276,98 @@ private func spoken(_ blocks: [Block]) -> String {
         #expect(result.first?.kind == .listItem)
     }
 
+    /// Body lines with and without descenders, scanned slightly crooked, stay one paragraph.
+    @Test func tiltedScanKeepsParagraphsTogether() async throws {
+        let body = [
+            "The prophets looked for a day when the Lord would gather",
+            "His people from every nation under heaven and bring them",
+            "home to the land He had promised to their fathers. Then",
+            "the nations would come to the light of the mountain of",
+            "the Lord and learn His ways, and walk in His paths for",
+            "ever, as the word of the Lord went out from Jerusalem.",
+        ]
+        let runs =
+            [TextRun(text: "The Hope of the Prophets", x: 72, y: 700, size: 22)]
+            + TestPDF.lines(body, top: 650, size: 14, leading: 19)
+        let result = try await blocks(try TestPDF.makeScan(runs, name: "tilted-scan", tilt: 0.9))
+        let kept = result.filter { !$0.isRemoved }
+
+        #expect(kept.count == 2)
+        #expect(kept.first?.kind == .heading || kept.first?.kind == .title)
+        #expect(kept.last?.kind == .paragraph)
+        #expect(kept.last?.text.lowercased().hasSuffix("went out from jerusalem.") == true)
+    }
+
+    /// A scanned book's text layer printed at a smaller scale on one page is still body text.
+    @Test func pageAtSmallerScaleKeepsItsBody() async throws {
+        let sentence = "The kingdom of God is one of the most central concepts in the history of revelation"
+        func page(size: Double) -> [TextRun] {
+            TestPDF.lines((0..<14).map { "\(sentence) \($0)" }, top: 690, size: size, leading: size * 1.25)
+        }
+        let result = try await blocks(try TestPDF.make([page(size: 11), page(size: 9.5)], name: "page-scales"))
+        #expect(!result.contains { $0.removal == .footnote })
+        #expect(spoken(result).components(separatedBy: sentence).count == 29)
+    }
+
+    /// OCR text layers vary sizes line to line; a sentence running on is the same block.
+    @Test func sizeJitterInsideASentenceStaysOneBlock() async throws {
+        let page = [
+            TextRun(text: "It cannot be said with the same stress that in the", x: 72, y: 690, size: 10),
+            TextRun(text: "consciousness of the Church the concept of the Kingdom", x: 72, y: 676, size: 11.5),
+            TextRun(text: "has always held such a central place in its teaching.", x: 72, y: 662, size: 10),
+        ]
+        let result = try await blocks(try TestPDF.make([page], name: "size-jitter"))
+        #expect(result.count == 1)
+        #expect(result.first?.kind == .paragraph)
+    }
+
+    @Test func listItemContinuesOnNextPageAndTightMarkerIsAList() async throws {
+        let first = TestPDF.lines(
+            [
+                "1. God's People. We have seen that this theme begins with Adam,",
+                "not Israel, and that in Eden God dwelt with His people while",
+            ], top: 150, size: 12, leading: 16)
+        let second = TestPDF.lines(
+            [
+                "they lived in His presence and obeyed His word.",
+                "2.God's Place. Israel's hope was to return to Zion.",
+            ], top: 690, size: 12, leading: 16)
+        let result = try await blocks(try TestPDF.make([first, second], name: "list-across-pages"))
+        #expect(result.map(\.kind) == [.listItem, .listItem])
+        #expect(result.first?.text.hasSuffix("obeyed His word.") == true)
+    }
+
+    /// Notes under a gap, one of them measured at body size as OCR sometimes does.
+    @Test func numberedNotesBelowAGapAreFootnotes() async throws {
+        let body = (0..<20).map { "Body text line \($0) continues the argument of the chapter at some length" }
+        let page =
+            TestPDF.lines(body, top: 690, size: 12, leading: 15)
+            + [
+                TextRun(text: "1. Ps. 22:29; 103:19; 145:11-13; Obad. 21; Dan. 2:44.", x: 72, y: 340, size: 9.5),
+                TextRun(text: "2. Paul Drake, The Kingdom of God in the Old Testament,", x: 72, y: 327, size: 12),
+                TextRun(text: "ed. Wendell Willis (Peabody: Hendrickson, 1987), 67-79.", x: 72, y: 314, size: 9.5),
+                TextRun(text: "3. Ibid., 71.", x: 72, y: 301, size: 9.5),
+            ]
+        let result = try await blocks(try TestPDF.make([page], name: "notes-below-gap"))
+        #expect(!spoken(result).contains("Ibid"))
+        #expect(!spoken(result).contains("Drake"))
+        #expect(spoken(result).contains("line 19 continues"))
+    }
+
+    /// Text wrapped beside a picture is indented, but it is the paragraph from the page before.
+    @Test func textWrappedBesidePictureJoinsItsParagraph() async throws {
+        let first = TestPDF.lines(
+            ["God's Messiah could not be contained in Jewry alone, for had"], top: 150, size: 12, leading: 16)
+        let second =
+            TestPDF.lines(
+                ["not God said that in", "Abraham's seed all families", "of the earth would be", "blessed? Israel's table"],
+                x: 330, top: 690, size: 12, leading: 16)
+            + TestPDF.lines(["would overflow with more than crumbs for the Gentile dogs."], top: 626, size: 12, leading: 16)
+        let result = try await blocks(try TestPDF.make([first, second], name: "wrapped-beside-picture"))
+        #expect(result.count == 1)
+        #expect(result.first?.text.contains("for had not God said") == true)
+    }
+
     @Test func unreadableFileThrowsPlainError() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("not-a-pdf.pdf")
         try Data("hello".utf8).write(to: url)

@@ -51,7 +51,9 @@ enum TestPDF {
     }
 
     /// A page that is only a picture of text, like a scan, with no text layer.
-    static func makeScan(_ runs: [TextRun], name: String) throws -> URL {
+    /// A page that is only an image, as from a scanner. `tilt` rotates the text by that many
+    /// degrees about the page centre, like a sheet placed slightly crooked.
+    static func makeScan(_ runs: [TextRun], name: String, tilt: Double = 0) throws -> URL {
         let scale = 3.0
         let width = Int(pageSize.width * scale)
         let height = Int(pageSize.height * scale)
@@ -63,6 +65,9 @@ enum TestPDF {
         bitmap.setFillColor(gray: 1, alpha: 1)
         bitmap.fill(CGRect(x: 0, y: 0, width: width, height: height))
         bitmap.scaleBy(x: scale, y: scale)
+        bitmap.translateBy(x: pageSize.width / 2, y: pageSize.height / 2)
+        bitmap.rotate(by: tilt * .pi / 180)
+        bitmap.translateBy(x: -pageSize.width / 2, y: -pageSize.height / 2)
         for run in runs {
             bitmap.textPosition = CGPoint(x: run.x, y: run.y)
             CTLineDraw(makeLine(run.text, size: run.size, bold: run.bold), bitmap)
