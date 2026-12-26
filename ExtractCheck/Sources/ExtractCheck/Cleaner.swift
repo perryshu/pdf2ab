@@ -1,0 +1,528 @@
+import CoreGraphics
+import Foundation
+
+/// Rule-based cleanup of extracted pages into blocks. Pure functions: no UI, no file access.
+/// Never rewrites wording; it only orders, joins and marks blocks as removed.
+/// When unsure it keeps the block and flags it, because losing real text is worse
+/// than reading a stray header.
+enum Cleaner {
+    /// Top and bottom share of the page searched for headers, footers and page numbers.
+    static let marginFraction = 0.1
+
+    // MARK: - Public entry points
+
+    static func blocks(from pages: [ExtractedPage]) -> [Block] {
+        let bodySizes = BodySizes(pages: pages)
+        let repeated = repeatedMarginText(in: pages, bodySizes: bodySizes)
+        let vocabulary = Vocabulary(pages: pages)
+
+        var drafts: [Draft] = []
+        for page in pages {
+            drafts += pageDrafts(page, bodySize: bodySizes.size(for: page), repeated: repeated, vocabulary: vocabulary)
+        }
+        return mergeContinuedParagraphs(drafts, vocabulary: vocabulary).map(\.block)
+    }
+
+    /// The text that will be read aloud.
+    static func spokenText(of blocks: [Block], removingCitations: Bool = false) -> String {
+        blocks.filter { !$0.isRemoved }
+            .map { removingCitations ? Self.removingCitations(from: $0.text) : $0.text }
+            .joined(separator: "\n\n")
+    }
+
+    /// Removes `(Author, 2020)`-style and `[12]`-style citations. Other parentheses are kept.
+    static func removingCitations(from text: String) -> String {
+        var result = text.replacing(numericCitation, with: "")
+        result = result.replacing(parenthetical) { match in
+            let content = String(match.output.1)
+            let parts = content.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
+            let isCitation = !parts.isEmpty && parts.allSatisfy { $0.wholeMatch(of: authorYear) != nil }
+            return isCitation ? "" : String(match.output.0)
+        }
+        return result
+    }
+
+    nonisolated(unsafe) private static let numericCitation = /\s?\[\d+(?:\s*[-–,]\s*\d+)*\]/
+    nonisolated(unsafe) private static let parenthetical = /\s?\(([^()]*)\)/
+    nonisolated(unsafe) private static let authorYear =
+        /(?:(?:see|see also|e\.g\.,?|cf\.|i\.e\.,?)\s+)?(?:[A-Z][\p{L}'’\-]+(?:(?:,\s*|\s+)(?:and|&)\s+[A-Z][\p{L}'’\-]+|,\s*[A-Z][\p{L}'’\-]+)*(?:\s+et\s+al\.?)?,?\s+)?(?:19|20)\d{2}[a-z]?(?:,\s*(?:19|20)\d{2}[a-z]?)*(?:,\s*pp?\.\s*\d+(?:\s*[-–]\s*\d+)?)?/
+
+    // MARK: - Working types
+
+    private enum Role: Equatable {
+        case content, header, footer, pageNumber, footnote, table
+    }
+
+    private struct Entry {
+        var line: ExtractedLine
+        var role: Role
+        var column: Int  // -1 spanning, 0 left or single, 1 right
+        var columnLeft: Double
+        var columnRight: Double
+        var nearEdge: Bool
+    }
+
+    private struct Draft {
+        var block: Block
+        var column: Int
+        var lastLineIsFull: Bool
+    }
+
+    private struct BodySizes {
+        var text: Double
+        var ocr: Double
+
+        init(pages: [ExtractedPage]) {
+            text = Self.mostCommonSize(pages.filter { !$0.usedOCR })
+            ocr = Self.mostCommonSize(pages.filter(\.usedOCR))
+        }
+
+        func size(for page: ExtractedPage) -> Double { page.usedOCR ? ocr : text }
+
+        /// The size carrying the most characters.
+        private static func mostCommonSize(_ pages: [ExtractedPage]) -> Double {
+            var weights: [Double: Int] = [:]
+            for line in pages.flatMap(\.lines) {
+                weights[(line.fontSize * 2).rounded() / 2, default: 0] += line.text.count
+            }
+            return weights.max { $0.value < $1.value }?.key ?? 0
+        }
+    }
+
+    // MARK: - Headers, footers, page numbers
+
+    private enum Edge { case top, bottom }
+
+    /// Lines that can be headers or footers: the outermost one or two rows of the page,
+    /// inside the margin, and set apart from the body by more than normal line spacing.
+    /// Body text that merely runs close to the edge stays body text.
+    private static func edgeLines(of page: ExtractedPage) -> [Int: Edge] {
+        let margin = page.bounds.height * marginFraction
+        let rows = sortedRows(page.lines.indices.map { (index: $0, bounds: page.lines[$0].bounds) })
+
+        func marginRows(_ ordered: [[Int]], edge: Edge) -> [Int: Edge] {
+            func inMargin(_ index: Int) -> Bool {
+                let midY = page.lines[index].bounds.midY
+                return edge == .top ? midY > page.bounds.maxY - margin : midY < page.bounds.minY + margin
+            }
+            var taken: [[Int]] = []
+            for row in ordered.prefix(2) {
+                guard row.allSatisfy(inMargin) else { break }
+                taken.append(row)
+            }
+            guard let last = taken.last else { return [:] }
+            if taken.count < ordered.count {
+                let outer = rowBounds(last, in: page)
+                let inner = rowBounds(ordered[taken.count], in: page)
+                let gap = edge == .top ? outer.minY - inner.maxY : inner.minY - outer.maxY
+                let size = last.map { page.lines[$0].fontSize }.max() ?? 0
+                guard gap > size * 0.6 else { return [:] }
+            }
+            return Dictionary(uniqueKeysWithValues: taken.joined().map { ($0, edge) })
+        }
+
+        return marginRows(rows, edge: .top).merging(marginRows(rows.reversed(), edge: .bottom)) { first, _ in first }
+    }
+
+    private static func rowBounds(_ row: [Int], in page: ExtractedPage) -> CGRect {
+        row.map { page.lines[$0].bounds }.reduce(CGRect.null) { $0.union($1) }
+    }
+
+    /// Indices grouped into printed rows, top to bottom.
+    private static func sortedRows(_ items: [(index: Int, bounds: CGRect)]) -> [[Int]] {
+        let byTop = items.sorted { $0.bounds.midY > $1.bounds.midY }
+        var rows: [[(index: Int, bounds: CGRect)]] = []
+        for item in byTop {
+            if let first = rows.last?.first,
+                abs(first.bounds.midY - item.bounds.midY) < min(first.bounds.height, item.bounds.height) * 0.5
+            {
+                rows[rows.count - 1].append(item)
+            } else {
+                rows.append([item])
+            }
+        }
+        return rows.map { $0.sorted { $0.bounds.minX < $1.bounds.minX }.map(\.index) }
+    }
+
+    /// Lowercased, digits and roman numerals replaced, so "Page 3" matches "Page 4".
+    private static func marginKey(_ text: String) -> String {
+        text.lowercased()
+            .split(whereSeparator: \.isWhitespace)
+            .map { word -> String in
+                if word.wholeMatch(of: romanNumeral) != nil { return "#" }
+                return String(word).replacing(/\d+/, with: "#")
+            }
+            .joined(separator: " ")
+    }
+
+    nonisolated(unsafe) private static let romanNumeral =
+        /(?=[ivxlcdm])m{0,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})/
+    nonisolated(unsafe) private static let pageNumber =
+        /(?i)(?:page\s+)?[-–—]?\s*(?:\d{1,4}|(?=[ivxlcdm])m{0,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3}))\s*[-–—]?(?:\s+of\s+\d{1,4})?/
+
+    /// Margin text found on two or more pages, compared with digits normalized.
+    /// Comparing text rather than position also catches headers that alternate
+    /// between left and right pages.
+    private static func repeatedMarginText(in pages: [ExtractedPage], bodySizes: BodySizes) -> Set<String> {
+        var pagesByKey: [String: Set<Int>] = [:]
+        for page in pages {
+            let bodySize = bodySizes.size(for: page)
+            for index in edgeLines(of: page).keys
+            where looksLikeRunningHead(page.lines[index], on: page, bodySize: bodySize) {
+                pagesByKey[marginKey(page.lines[index].text), default: []].insert(page.index)
+            }
+        }
+        return Set(pagesByKey.filter { $0.value.count >= 2 }.keys)
+    }
+
+    /// Running heads and footers are short or set smaller than the body, never a full line of body text.
+    private static func looksLikeRunningHead(_ line: ExtractedLine, on page: ExtractedPage, bodySize: Double) -> Bool {
+        guard line.fontSize <= bodySize * 1.1 else { return false }
+        let left = page.lines.map(\.bounds.minX).min() ?? 0
+        let right = page.lines.map(\.bounds.maxX).max() ?? 0
+        return line.bounds.width < (right - left) * 0.75 || line.fontSize < bodySize * 0.95
+    }
+
+    // MARK: - Per page
+
+    private static func pageDrafts(
+        _ page: ExtractedPage, bodySize: Double, repeated: Set<String>, vocabulary: Vocabulary
+    ) -> [Draft] {
+        let edges = edgeLines(of: page)
+        var entries = page.lines.indices.map { index -> Entry in
+            let line = page.lines[index]
+            let lineEdge = edges[index]
+            var role = Role.content
+            if let lineEdge {
+                if line.text.wholeMatch(of: pageNumber) != nil {
+                    role = .pageNumber
+                } else if repeated.contains(marginKey(line.text)),
+                    looksLikeRunningHead(line, on: page, bodySize: bodySize)
+                {
+                    role = lineEdge == .top ? .header : .footer
+                }
+            }
+            return Entry(line: line, role: role, column: 0, columnLeft: 0, columnRight: 0, nearEdge: lineEdge != nil)
+        }
+        markFootnotes(&entries, page: page, bodySize: bodySize)
+        markTables(&entries)
+        assignColumns(&entries)
+
+        let ordered =
+            readingOrder(entries.filter { $0.role == .header })
+            + readingOrder(entries.filter { $0.role == .content || $0.role == .table })
+            + readingOrder(entries.filter { $0.role == .footnote })
+            + readingOrder(entries.filter { $0.role == .footer || $0.role == .pageNumber })
+
+        let bodyIsBold = page.lines.filter { abs($0.fontSize - bodySize) < 0.5 }.count(where: \.isBold) * 2
+            > page.lines.filter { abs($0.fontSize - bodySize) < 0.5 }.count
+        return group(ordered).map {
+            makeDraft(
+                $0, page: page, bodySize: bodySize, bodyIsBold: bodyIsBold, vocabulary: vocabulary)
+        }
+    }
+
+    /// Smaller text with no body-size text below it in the same horizontal span.
+    private static func markFootnotes(_ entries: inout [Entry], page: ExtractedPage, bodySize: Double) {
+        let bodyLines = entries.filter { $0.role == .content && $0.line.fontSize >= bodySize * 0.95 }.map(\.line)
+        for index in entries.indices where entries[index].role == .content {
+            let line = entries[index].line
+            guard line.fontSize < bodySize * 0.9, line.bounds.midY < page.bounds.midY else { continue }
+            let bodyBelow = bodyLines.contains {
+                $0.bounds.midY < line.bounds.midY && $0.bounds.minX < line.bounds.maxX && $0.bounds.maxX > line.bounds.minX
+            }
+            if !bodyBelow { entries[index].role = .footnote }
+        }
+    }
+
+    /// Two or more nearby rows that each split into three or more pieces.
+    private static func markTables(_ entries: inout [Entry]) {
+        let rows = Dictionary(grouping: entries.indices.filter { entries[$0].role == .content }) {
+            entries[$0].line.row
+        }
+        let wide = rows.values.filter { $0.count >= 3 }
+            .sorted { entries[$0[0]].line.bounds.midY > entries[$1[0]].line.bounds.midY }
+        var run: [[Int]] = []
+        func closeRun() {
+            if run.count >= 2 { for index in run.joined() { entries[index].role = .table } }
+            run = []
+        }
+        for row in wide {
+            if let previous = run.last {
+                let gap = entries[previous[0]].line.bounds.midY - entries[row[0]].line.bounds.midY
+                if gap > entries[row[0]].line.fontSize * 3 { closeRun() }
+            }
+            run.append(row)
+        }
+        closeRun()
+    }
+
+    /// Two columns when enough lines sit wholly left or right of the middle of the text area.
+    private static func assignColumns(_ entries: inout [Entry]) {
+        let indices = entries.indices.filter { entries[$0].role == .content || entries[$0].role == .table }
+        guard
+            let left = indices.map({ entries[$0].line.bounds.minX }).min(),
+            let right = indices.map({ entries[$0].line.bounds.maxX }).max()
+        else { return }
+        let middle = (left + right) / 2
+        let tolerance = (right - left) * 0.02
+
+        var leftIndices: [Int] = []
+        var rightIndices: [Int] = []
+        var spanning: [Int] = []
+        for index in indices {
+            let bounds = entries[index].line.bounds
+            if bounds.maxX <= middle + tolerance {
+                leftIndices.append(index)
+            } else if bounds.minX >= middle - tolerance {
+                rightIndices.append(index)
+            } else {
+                spanning.append(index)
+            }
+        }
+        let isTwoColumn = leftIndices.count >= 3 && rightIndices.count >= 3
+            && Double(leftIndices.count + rightIndices.count) >= Double(indices.count) * 0.6
+
+        for index in entries.indices {
+            entries[index].columnLeft = left
+            entries[index].columnRight = right
+        }
+        guard isTwoColumn else { return }
+        let leftRight = leftIndices.map { entries[$0].line.bounds.maxX }.max() ?? middle
+        let rightLeft = rightIndices.map { entries[$0].line.bounds.minX }.min() ?? middle
+        for index in leftIndices {
+            entries[index].column = 0
+            entries[index].columnRight = leftRight
+        }
+        for index in rightIndices {
+            entries[index].column = 1
+            entries[index].columnLeft = rightLeft
+        }
+        for index in spanning { entries[index].column = -1 }
+    }
+
+    /// Top to bottom; in two columns, each band between full-width lines reads left column first.
+    private static func readingOrder(_ entries: [Entry]) -> [Entry] {
+        let sorted = sortedByRows(entries)
+        guard sorted.contains(where: { $0.column == 1 }) else { return sorted }
+        var result: [Entry] = []
+        var left: [Entry] = []
+        var right: [Entry] = []
+        for entry in sorted {
+            switch entry.column {
+            case 0: left.append(entry)
+            case 1: right.append(entry)
+            default:
+                result += left + right + [entry]
+                left = []
+                right = []
+            }
+        }
+        return result + left + right
+    }
+
+    /// Top to bottom, and left to right within one printed row.
+    private static func sortedByRows(_ entries: [Entry]) -> [Entry] {
+        sortedRows(entries.indices.map { (index: $0, bounds: entries[$0].line.bounds) }).joined().map { entries[$0] }
+    }
+
+    // MARK: - Grouping lines into blocks
+
+    nonisolated(unsafe) private static let listMarker =
+        /^(?:[•▪◦‣●○■□–—*-]|\(?\d{1,2}[.)]|\(?[a-zA-Z][.)])\s+/
+    nonisolated(unsafe) private static let footnoteStart = /^(?:\d{1,3}|[*†‡§])\s*\S/
+
+    private static func group(_ entries: [Entry]) -> [[Entry]] {
+        var groups: [[Entry]] = []
+        for entry in entries {
+            guard let previous = groups.last?.last else {
+                groups.append([entry])
+                continue
+            }
+            if startsNewBlock(entry, after: previous) {
+                groups.append([entry])
+            } else {
+                groups[groups.count - 1].append(entry)
+            }
+        }
+        return groups
+    }
+
+    private static func startsNewBlock(_ entry: Entry, after previous: Entry) -> Bool {
+        let line = entry.line
+        let prior = previous.line
+        if entry.role != previous.role || entry.column != previous.column { return true }
+        // Headers, footers and page numbers stay one line per block.
+        if [.header, .footer, .pageNumber].contains(entry.role) { return true }
+        if entry.role == .footnote { return line.text.firstMatch(of: footnoteStart) != nil }
+        if entry.role == .table { return false }
+
+        let size = max(line.fontSize, 1)
+        if abs(line.fontSize - prior.fontSize) > max(line.fontSize, prior.fontSize) * 0.1 { return true }
+        if line.isBold != prior.isBold { return true }
+        let gap = prior.bounds.minY - line.bounds.maxY
+        if gap > size * 0.6 || line.bounds.maxY > prior.bounds.maxY + size { return true }
+        if line.text.firstMatch(of: listMarker) != nil { return true }
+
+        let endsSentence = endsWithTerminalPunctuation(prior.text)
+        let indented = line.bounds.minX - prior.bounds.minX > size
+        let priorIsShort = prior.bounds.maxX < entry.columnRight - size * 2
+        if endsSentence && (indented || priorIsShort) { return true }
+        return false
+    }
+
+    static func endsWithTerminalPunctuation(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+            .trimmingCharacters(in: CharacterSet(charactersIn: ")]\"'”’"))
+        guard let last = trimmed.last else { return false }
+        return ".!?:".contains(last)
+    }
+
+    // MARK: - Making blocks
+
+    nonisolated(unsafe) private static let caption = /^(?i)(figure|fig\.|table|chart|exhibit)\s+\d+(?:\.\d+)?\s*[.:—–-]/
+
+    private static func makeDraft(
+        _ entries: [Entry], page: ExtractedPage, bodySize: Double, bodyIsBold: Bool, vocabulary: Vocabulary
+    ) -> Draft {
+        let first = entries[0]
+        let lines = entries.map(\.line)
+        let text = lines.dropFirst().reduce(normalized(lines[0].text)) {
+            vocabulary.join($0, normalized($1.text))
+        }
+        let bounds = lines.dropFirst().reduce(lines[0].bounds) { $0.union($1.bounds) }
+        let fontSize = lines.map(\.fontSize).sorted()[lines.count / 2]
+
+        var removal: Block.Removal?
+        switch first.role {
+        case .header: removal = .header
+        case .footer: removal = .footer
+        case .pageNumber: removal = .pageNumber
+        case .footnote: removal = .footnote
+        case .table: removal = .table
+        case .content: break
+        }
+
+        var kind = Block.Kind.paragraph
+        let wordCount = text.split(whereSeparator: \.isWhitespace).count
+        let allBold = lines.allSatisfy(\.isBold)
+        if removal == nil, let match = text.firstMatch(of: caption), wordCount <= 60 || fontSize < bodySize * 0.95 {
+            let word = match.output.1.lowercased()
+            removal = word == "table" ? .table : .figure
+        } else if removal == nil {
+            if fontSize >= bodySize * 1.15 || (allBold && !bodyIsBold && wordCount <= 15 && lines.count <= 2) {
+                kind = page.index == 0 && fontSize >= bodySize * 1.4 ? .title : .heading
+            } else if text.firstMatch(of: listMarker) != nil {
+                kind = .listItem
+            } else if lines.count >= 2, bounds.minX >= first.columnLeft + bodySize * 2 {
+                kind = .quote
+            }
+        }
+
+        var flag: String?
+        if removal == nil {
+            let visible = text.filter { !$0.isWhitespace }
+            let letters = visible.count(where: \.isLetter)
+            if !visible.isEmpty, letters * 2 < visible.count, kind != .listItem {
+                flag = "Mostly numbers or symbols; might be part of a figure or table."
+            } else if entries.allSatisfy(\.nearEdge), kind == .paragraph, wordCount <= 12 {
+                flag = "Near the edge of the page; might be a header or footer."
+            }
+        }
+
+        let block = Block(
+            page: page.index, bounds: bounds, fontSize: fontSize, text: text, kind: kind,
+            removal: removal, flag: flag, fromOCR: page.usedOCR)
+        let last = entries[entries.count - 1]
+        let lastIsFull = last.line.bounds.maxX >= last.columnRight - max(last.line.fontSize, 1) * 2
+        return Draft(block: block, column: first.column, lastLineIsFull: lastIsFull)
+    }
+
+    /// Ligatures and odd spaces from PDF fonts, which speech engines read badly.
+    static func normalized(_ text: String) -> String {
+        var result = text
+        for (ligature, letters) in [
+            ("ﬀ", "ff"), ("ﬁ", "fi"), ("ﬂ", "fl"), ("ﬃ", "ffi"), ("ﬄ", "ffl"), ("ﬅ", "st"), ("ﬆ", "st"),
+        ] {
+            result = result.replacingOccurrences(of: ligature, with: letters)
+        }
+        return result.replacingOccurrences(of: "\u{00A0}", with: " ")
+    }
+
+    // MARK: - Joining across columns and pages
+
+    /// Joins a paragraph that continues in the next column or on the next page,
+    /// skipping removed blocks (headers, footnotes) in between.
+    private static func mergeContinuedParagraphs(_ drafts: [Draft], vocabulary: Vocabulary) -> [Draft] {
+        var result: [Draft] = []
+        var openParagraph: Int?
+        for draft in drafts {
+            if draft.block.isRemoved {
+                result.append(draft)
+                continue
+            }
+            guard draft.block.kind == .paragraph else {
+                openParagraph = nil
+                result.append(draft)
+                continue
+            }
+            if let index = openParagraph, continues(result[index], with: draft) {
+                result[index].block.text = vocabulary.join(result[index].block.text, draft.block.text)
+                result[index].lastLineIsFull = draft.lastLineIsFull
+                continue
+            }
+            result.append(draft)
+            openParagraph = result.count - 1
+        }
+        return result
+    }
+
+    private static func continues(_ previous: Draft, with next: Draft) -> Bool {
+        let earlier = previous.block.text
+        guard !endsWithTerminalPunctuation(earlier), let firstLetter = next.block.text.first else { return false }
+        if firstLetter.isLowercase { return true }
+        let movedOn = next.block.page != previous.block.page || next.column != previous.column
+        let sameSize = abs(next.block.fontSize - previous.block.fontSize) <= previous.block.fontSize * 0.1
+        return movedOn && sameSize && previous.lastLineIsFull
+    }
+
+    // MARK: - Hyphenation
+
+    /// Words in the document, used to decide whether a line-end hyphen is part of the word.
+    struct Vocabulary {
+        private var words: Set<String> = []
+
+        init(pages: [ExtractedPage]) {
+            for line in pages.flatMap(\.lines) {
+                let tokens = line.text.split(whereSeparator: \.isWhitespace)
+                for (index, token) in tokens.enumerated() {
+                    let word = token.trimmingCharacters(in: .punctuationCharacters.subtracting(CharacterSet(charactersIn: "-")))
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+                    // A hyphen at the end of a line is a break, not a spelling.
+                    if index == tokens.count - 1 && token.hasSuffix("-") { continue }
+                    if !word.isEmpty { words.insert(word.lowercased()) }
+                }
+            }
+        }
+
+        /// Joins two lines of one paragraph, repairing a word broken by a hyphen.
+        /// The hyphen is kept only when the document spells the word with one elsewhere
+        /// and never without, as in "well-known".
+        func join(_ first: String, _ second: String) -> String {
+            let head = first.trimmingCharacters(in: .whitespaces)
+            let tail = second.trimmingCharacters(in: .whitespaces)
+            guard let last = head.last, let next = tail.first else { return head + tail }
+            if last == "\u{00AD}" { return String(head.dropLast()) + tail }
+            if "-‐".contains(last), head.dropLast().last?.isLetter == true, next.isLowercase {
+                let before = head.dropLast().split(whereSeparator: { !$0.isLetter }).last.map(String.init) ?? ""
+                let after = tail.prefix(while: \.isLetter)
+                let joined = (before + after).lowercased()
+                let hyphenated = (before + "-" + after).lowercased()
+                if words.contains(hyphenated) && !words.contains(joined) { return head + tail }
+                return String(head.dropLast()) + tail
+            }
+            if "—–/".contains(last) { return head + tail }
+            return head + " " + tail
+        }
+    }
+}
