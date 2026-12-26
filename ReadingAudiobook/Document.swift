@@ -293,6 +293,13 @@ struct Reading: Codable, Equatable, Identifiable, Sendable {
         var suggestion: String?
         /// The general note that a PDF is a scan, which the word list makes unneeded.
         var isScanNote = false
+
+        /// The item to show after one is dealt with: the one now in its place, or the last
+        /// if it was at the end. Several can go at once, such as a word fixed everywhere.
+        static func next(after acted: Source, in before: [Source], now open: [CheckItem]) -> CheckItem? {
+            guard let index = before.firstIndex(of: acted), !open.isEmpty else { return nil }
+            return open[min(index, open.count - 1)]
+        }
     }
 
     /// Document and page problems first, then blocks the cleaner was unsure about.
