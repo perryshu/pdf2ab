@@ -26,6 +26,10 @@ struct BlockText: NSViewRepresentable {
         view.textContainerInset = .zero
         view.textContainer?.lineFragmentPadding = 0
         view.textContainer?.widthTracksTextView = true
+        // SwiftUI sets the size; a text view that also resizes itself to fit can make the
+        // list measure rows forever while scrolling fast.
+        view.isVerticallyResizable = false
+        view.isHorizontallyResizable = false
         return view
     }
 
@@ -49,11 +53,8 @@ struct BlockText: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: ClickableTextView, context: Context) -> CGSize? {
-        let width = proposal.width ?? 400
-        guard let container = view.textContainer, let layout = view.layoutManager else { return nil }
-        container.containerSize = CGSize(width: width, height: .greatestFiniteMagnitude)
-        layout.ensureLayout(for: container)
-        return CGSize(width: width, height: ceil(layout.usedRect(for: container).height))
+        let width = measuringWidth(proposal)
+        return CGSize(width: width, height: TextMeasure.height(of: view.attributedString(), width: width))
     }
 }
 
@@ -166,6 +167,8 @@ struct BlockEditor: NSViewRepresentable {
         view.textContainerInset = .zero
         view.textContainer?.lineFragmentPadding = 0
         view.textContainer?.widthTracksTextView = true
+        view.isVerticallyResizable = false
+        view.isHorizontallyResizable = false
         view.isContinuousSpellCheckingEnabled = true
         view.isGrammarCheckingEnabled = false
         // Suggestions only when asked for; never change words while typing.
@@ -185,12 +188,10 @@ struct BlockEditor: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: NSTextView, context: Context) -> CGSize? {
-        let width = proposal.width ?? 400
-        guard let container = view.textContainer, let layout = view.layoutManager else { return nil }
-        container.containerSize = CGSize(width: width, height: .greatestFiniteMagnitude)
-        layout.ensureLayout(for: container)
-        let lineHeight = layout.defaultLineHeight(for: font)
-        return CGSize(width: width, height: max(ceil(layout.usedRect(for: container).height), lineHeight * 2))
+        let width = measuringWidth(proposal)
+        let lineHeight = NSLayoutManager().defaultLineHeight(for: font)
+        let height = TextMeasure.height(of: view.attributedString(), width: width)
+        return CGSize(width: width, height: max(height, ceil(lineHeight * 2)))
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
@@ -251,6 +252,43 @@ private final class FocusingTextView: NSTextView {
             window.makeFirstResponder(self)
             self.setSelectedRange(NSRange(location: (self.string as NSString).length, length: 0))
         }
+    }
+}
+
+/// The width to lay text out at for a size SwiftUI proposes, which may be open-ended.
+private func measuringWidth(_ proposal: ProposedViewSize) -> CGFloat {
+    guard let width = proposal.width, width.isFinite else { return 400 }
+    return max(width, 1)
+}
+
+/// Measures text away from the views that show it, so asking for a size never changes a
+/// view's layout. Answers are remembered because SwiftUI asks for the same sizes repeatedly.
+@MainActor private enum TextMeasure {
+    private static let storage = NSTextStorage()
+    private static let layout = NSLayoutManager()
+    private static let container: NSTextContainer = {
+        let container = NSTextContainer()
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        return container
+    }()
+    private struct Key: Hashable {
+        var text: NSAttributedString
+        var width: CGFloat
+    }
+    private static var heights: [Key: CGFloat] = [:]
+
+    static func height(of text: NSAttributedString, width: CGFloat) -> CGFloat {
+        let key = Key(text: text.copy() as? NSAttributedString ?? text, width: width)
+        if let height = heights[key] { return height }
+        if heights.count > 2000 { heights.removeAll() }
+        container.size = CGSize(width: width, height: .greatestFiniteMagnitude)
+        storage.setAttributedString(text)
+        layout.ensureLayout(for: container)
+        let height = ceil(layout.usedRect(for: container).height)
+        heights[key] = height
+        return height
     }
 }
 
