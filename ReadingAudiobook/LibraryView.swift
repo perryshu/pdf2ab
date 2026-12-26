@@ -280,6 +280,10 @@ struct LibraryView: View {
                 let url = queue.removeFirst()
                 var title = Reading.title(fromFileName: url.deletingPathExtension().lastPathComponent)
                 importNumber += 1
+                // Shown before any question about this PDF, so the progress names the right one.
+                importingTitle = title
+                pagesDone = 0
+                pageTotal = 0
                 var replacing: Reading?
                 if let existing = library.existingReading(for: url, title: title) {
                     let choice = await withCheckedContinuation { duplicate = Duplicate(existing: existing, answer: $0) }
@@ -290,8 +294,6 @@ struct LibraryView: View {
                     }
                 }
                 importingTitle = title
-                pagesDone = 0
-                pageTotal = 0
                 let accessing = url.startAccessingSecurityScopedResource()
                 do {
                     lastID = try await library.importPDF(at: url, title: title) { done, total in
