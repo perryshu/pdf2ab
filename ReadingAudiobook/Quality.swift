@@ -10,6 +10,7 @@ enum Quality {
             case damagedDocument(oneWordIn: Int)
             case damagedPages
             case unreadText
+            case scanned(wholeDocument: Bool)
 
             var isWholeDocument: Bool {
                 if case .damagedDocument = self { return true }
@@ -47,6 +48,12 @@ enum Quality {
                 return "\(pageList(pages)) \(pages.count == 1 ? "has" : "have") printed text that could not be "
                     + "read, so it would be missing from the audiobook. Show Me outlines it. Type anything "
                     + "missing with Add Text Below, or ignore this if it is only a picture or a mark."
+            case .scanned(let wholeDocument):
+                let what = wholeDocument
+                    ? "This PDF is a scan"
+                    : "\(pageList(pages)) \(pages.count == 1 ? "is a scan" : "are scans")"
+                return "\(what), so the words were read from pictures of the pages and a few may be "
+                    + "wrong. Skim the text and fix or remove anything that would sound wrong."
             }
         }
     }
@@ -139,6 +146,12 @@ enum Quality {
             issues.append(Issue(kind: .damagedDocument(oneWordIn: oneIn), pages: []))
         } else if !damagedPages.isEmpty {
             issues.append(Issue(kind: .damagedPages, pages: damagedPages))
+        }
+
+        // A gentle note: the problems above already say more about an unreadable scan.
+        let scanned = pages.filter { $0.usedOCR && !$0.lines.isEmpty }.map(\.index)
+        if !scanned.isEmpty, reported.isEmpty {
+            issues.append(Issue(kind: .scanned(wholeDocument: scanned.count == pages.count), pages: scanned))
         }
         return issues
     }

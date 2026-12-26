@@ -51,9 +51,25 @@ private let damaged = [
         var pages = (0..<3).map { ExtractedPage(index: $0, bounds: .zero, lines: [line], usedOCR: true) }
         pages[1].unreadRegions = [area]
         let found = Quality.issues(pages: pages, wordCounts: [:])
-        #expect(found.map(\.kind) == [.unreadText])
+        #expect(found.map(\.kind) == [.unreadText, .scanned(wholeDocument: true)])
         #expect(found.first?.regions == [Block.Region(page: 1, bounds: area)])
         #expect(found.first?.message.hasPrefix("Page 2 has printed text that could not be read") == true)
+    }
+
+    @Test func scansGetANote() {
+        var pages = (0..<3).map { ExtractedPage(index: $0, bounds: .zero, lines: [line], usedOCR: false) }
+        pages[2].usedOCR = true
+        let found = Quality.issues(pages: pages, wordCounts: [:])
+        #expect(found.map(\.kind) == [.scanned(wholeDocument: false)])
+        #expect(found.first?.message.hasPrefix("Page 3 is a scan, so the words") == true)
+
+        let allScanned = pages.map { page in
+            var page = page
+            page.usedOCR = true
+            return page
+        }
+        #expect(
+            Quality.issues(pages: allScanned, wordCounts: [:]).first?.message.hasPrefix("This PDF is a scan") == true)
     }
 
     @Test func rulesUseThresholdsAndMinimums() {
