@@ -60,6 +60,7 @@ enum Cleaner {
         var columnLeft: Double
         var columnRight: Double
         var nearEdge: Bool
+        var isHeadingSize = false
     }
 
     private struct Draft {
@@ -79,13 +80,19 @@ enum Cleaner {
 
         func size(for page: ExtractedPage) -> Double { page.usedOCR ? ocr : text }
 
-        /// The size carrying the most characters.
+        /// The size carrying the most characters, outside the top and bottom margins
+        /// so small running heads and footers on short pages cannot outweigh the body.
         private static func mostCommonSize(_ pages: [ExtractedPage]) -> Double {
             var weights: [Double: Int] = [:]
-            for line in pages.flatMap(\.lines) {
-                weights[(line.fontSize * 2).rounded() / 2, default: 0] += line.text.count
+            for page in pages {
+                let margin = page.bounds.height * marginFraction
+                for line in page.lines
+                where line.bounds.midY < page.bounds.maxY - margin && line.bounds.midY > page.bounds.minY + margin {
+                    weights[(line.fontSize * 2).rounded() / 2, default: 0] += line.text.count
+                }
             }
-            return weights.max { $0.value < $1.value }?.key ?? 0
+            return weights.max { $0.value < $1.value }?.key
+                ?? pages.flatMap(\.lines).map(\.fontSize).max() ?? 0
         }
     }
 
@@ -105,20 +112,20 @@ enum Cleaner {
                 let midY = page.lines[index].bounds.midY
                 return edge == .top ? midY > page.bounds.maxY - margin : midY < page.bounds.minY + margin
             }
-            var taken: [[Int]] = []
-            for row in ordered.prefix(2) {
-                guard row.allSatisfy(inMargin) else { break }
-                taken.append(row)
+            // One row first, then two: the first body line can also sit inside the margin.
+            for count in 1...2 where count <= ordered.count {
+                let taken = ordered.prefix(count)
+                guard taken.joined().allSatisfy(inMargin) else { break }
+                if count < ordered.count {
+                    let outer = rowBounds(taken[count - 1], in: page)
+                    let inner = rowBounds(ordered[count], in: page)
+                    let gap = edge == .top ? outer.minY - inner.maxY : inner.minY - outer.maxY
+                    let size = taken[count - 1].map { page.lines[$0].fontSize }.max() ?? 0
+                    guard gap > size * 0.6 else { continue }
+                }
+                return Dictionary(uniqueKeysWithValues: taken.joined().map { ($0, edge) })
             }
-            guard let last = taken.last else { return [:] }
-            if taken.count < ordered.count {
-                let outer = rowBounds(last, in: page)
-                let inner = rowBounds(ordered[taken.count], in: page)
-                let gap = edge == .top ? outer.minY - inner.maxY : inner.minY - outer.maxY
-                let size = last.map { page.lines[$0].fontSize }.max() ?? 0
-                guard gap > size * 0.6 else { return [:] }
-            }
-            return Dictionary(uniqueKeysWithValues: taken.joined().map { ($0, edge) })
+            return [:]
         }
 
         return marginRows(rows, edge: .top).merging(marginRows(rows.reversed(), edge: .bottom)) { first, _ in first }
@@ -202,7 +209,9 @@ enum Cleaner {
                     role = lineEdge == .top ? .header : .footer
                 }
             }
-            return Entry(line: line, role: role, column: 0, columnLeft: 0, columnRight: 0, nearEdge: lineEdge != nil)
+            return Entry(
+                line: line, role: role, column: 0, columnLeft: 0, columnRight: 0, nearEdge: lineEdge != nil,
+                isHeadingSize: line.fontSize >= bodySize * 1.15)
         }
         markFootnotes(&entries, page: page, bodySize: bodySize)
         markTables(&entries)
@@ -331,12 +340,22 @@ enum Cleaner {
     nonisolated(unsafe) private static let listMarker =
         /^(?:[•▪◦‣●○■□–—*-]|\(?\d{1,2}[.)]|\(?[a-zA-Z][.)])\s+/
     nonisolated(unsafe) private static let footnoteStart = /^(?:\d{1,3}|[*†‡§])\s*\S/
+    nonisolated(unsafe) private static let bareListMarker = /(?:\d{1,3}|[a-zA-Z]|[ivxIVX]{1,4})[.)]|[•▪◦‣●○■□–—*-]/
 
     private static func group(_ entries: [Entry]) -> [[Entry]] {
         var groups: [[Entry]] = []
         for entry in entries {
             guard let previous = groups.last?.last else {
                 groups.append([entry])
+                continue
+            }
+            // A list number or bullet printed apart from its text on the same row.
+            if let only = groups.last, only.count == 1, only[0].role == entry.role,
+                previous.line.text.wholeMatch(of: bareListMarker) != nil,
+                entry.line.bounds.minX > previous.line.bounds.maxX,
+                entry.line.bounds.minY < previous.line.bounds.maxY, entry.line.bounds.maxY > previous.line.bounds.minY
+            {
+                groups[groups.count - 1].append(entry)
                 continue
             }
             if startsNewBlock(entry, after: previous) {
@@ -363,6 +382,8 @@ enum Cleaner {
         let gap = prior.bounds.minY - line.bounds.maxY
         if gap > size * 0.6 || line.bounds.maxY > prior.bounds.maxY + size { return true }
         if line.text.firstMatch(of: listMarker) != nil { return true }
+        // A title or heading wrapped over lines stays one block, even after "Part 1:" or an initial.
+        if entry.isHeadingSize { return false }
 
         let endsSentence = endsWithTerminalPunctuation(prior.text)
         let indented = line.bounds.minX - prior.bounds.minX > size
@@ -387,9 +408,10 @@ enum Cleaner {
     ) -> Draft {
         let first = entries[0]
         let lines = entries.map(\.line)
-        let text = lines.dropFirst().reduce(normalized(lines[0].text)) {
+        let joinedText = lines.dropFirst().reduce(normalized(lines[0].text)) {
             vocabulary.join($0, normalized($1.text))
         }
+        let text = first.role == .content ? removingInlineNoteMarkers(from: joinedText) : joinedText
         let bounds = lines.dropFirst().reduce(lines[0].bounds) { $0.union($1.bounds) }
         let fontSize = lines.map(\.fontSize).sorted()[lines.count / 2]
 
@@ -437,6 +459,16 @@ enum Cleaner {
         let lastIsFull = last.line.bounds.maxX >= last.columnRight - max(last.line.fontSize, 1) * 2
         return Draft(block: block, column: first.column, lastLineIsFull: lastIsFull)
     }
+
+    /// Removes note numbers printed at full size after a sentence, as in "the margin).1 Because".
+    /// Only digits right after closing punctuation that follows a letter or bracket, and before
+    /// a capital or the end, so "verse 3.1" and "in 1990.2" are left alone.
+    static func removingInlineNoteMarkers(from text: String) -> String {
+        text.replacing(inlineNoteMarker) { String($0.output.1) }
+    }
+
+    nonisolated(unsafe) private static let inlineNoteMarker =
+        /([\p{L})\]][.!?][)”’"]?)\d{1,3}(?=\s+[A-Z‘“"(]|$)/
 
     /// Ligatures and odd spaces from PDF fonts, which speech engines read badly.
     static func normalized(_ text: String) -> String {
@@ -506,19 +538,26 @@ enum Cleaner {
         }
 
         /// Joins two lines of one paragraph, repairing a word broken by a hyphen.
-        /// The hyphen is kept only when the document spells the word with one elsewhere
-        /// and never without, as in "well-known".
+        /// The hyphen is kept when the document never spells the joined word and either
+        /// spells it with a hyphen elsewhere ("well-known") or uses both halves as words
+        /// on their own, as when a hyphen stands in for a dash ("people-yet").
         func join(_ first: String, _ second: String) -> String {
             let head = first.trimmingCharacters(in: .whitespaces)
             let tail = second.trimmingCharacters(in: .whitespaces)
             guard let last = head.last, let next = tail.first else { return head + tail }
             if last == "\u{00AD}" { return String(head.dropLast()) + tail }
-            if "-‐".contains(last), head.dropLast().last?.isLetter == true, next.isLowercase {
+            if "-‐".contains(last), head.dropLast().last?.isLetter == true {
+                // Before a capital it is a real hyphen: "Priest-King".
+                guard next.isLowercase else { return head + tail }
                 let before = head.dropLast().split(whereSeparator: { !$0.isLetter }).last.map(String.init) ?? ""
-                let after = tail.prefix(while: \.isLetter)
+                let after = String(tail.prefix(while: \.isLetter))
                 let joined = (before + after).lowercased()
-                let hyphenated = (before + "-" + after).lowercased()
-                if words.contains(hyphenated) && !words.contains(joined) { return head + tail }
+                if !words.contains(joined),
+                    words.contains((before + "-" + after).lowercased())
+                        || (words.contains(before.lowercased()) && words.contains(after.lowercased()))
+                {
+                    return head + tail
+                }
                 return String(head.dropLast()) + tail
             }
             if "—–/".contains(last) { return head + tail }

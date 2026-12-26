@@ -168,12 +168,12 @@ enum PDFExtractor {
         let dominant = mostCommonSize(visible)
 
         // A footnote marker is small and attached to the word before it, as in "evidence.¹".
-        // Selection boxes span the whole line height, so a raised baseline cannot be measured.
+        // Browsers set superscripts at 83% of the text size.
         var markers = Set<Int>()
         for index in glyphs.indices.dropFirst() where !glyphs[index - 1].isSpace || markers.contains(index - 1) {
             let glyph = glyphs[index]
             if unicodeSuperscripts.contains(glyph.unit)
-                || (superscriptMarks.contains(glyph.unit) && glyph.size <= dominant * 0.8)
+                || (superscriptMarks.contains(glyph.unit) && glyph.size <= dominant * 0.86)
             {
                 markers.insert(index)
             }
@@ -181,16 +181,28 @@ enum PDFExtractor {
 
         var groups: [(row: Int, glyphs: [Glyph])] = [(row, [])]
         var lastVisible: Glyph?
+        // Vertical extent of the printed line so far. Glyph boxes hug the ink, so a period
+        // and a closing quote sit at different heights; only a glyph clear of the whole
+        // line's extent is on another line.
+        var lineSpan = CGRect.null
         for (index, glyph) in glyphs.enumerated() where !markers.contains(index) {
             if glyph.isVisible, let last = lastVisible {
-                let newLine = abs(glyph.bounds.midY - last.bounds.midY) > dominant * 0.5
-                if newLine { row += 1 }
-                if newLine || glyph.bounds.minX - last.bounds.maxX > pieceGap * dominant {
+                let newLine = glyph.bounds.maxY < lineSpan.minY || glyph.bounds.minY > lineSpan.maxY
+                if newLine {
+                    row += 1
+                    lineSpan = .null
+                }
+                let wideGap = glyph.bounds.minX - last.bounds.maxX > pieceGap * dominant
+                // A list number or bullet set apart from its text stays with it.
+                if newLine || (wideGap && !isListMarker(groups[groups.count - 1].glyphs)) {
                     groups.append((row, []))
                 }
             }
             groups[groups.count - 1].glyphs.append(glyph)
-            if glyph.isVisible { lastVisible = glyph }
+            if glyph.isVisible {
+                lastVisible = glyph
+                lineSpan = lineSpan.union(glyph.bounds)
+            }
         }
         row += 1
 
@@ -217,6 +229,13 @@ enum PDFExtractor {
                 text: text, bounds: bounds, fontSize: mostCommonSize(visible),
                 isBold: boldCount * 2 > visible.count, row: group.row)
         }
+    }
+
+    nonisolated(unsafe) private static let listMarker = /(?:\d{1,3}|[a-zA-Z]|[ivxIVX]{1,4})[.)]|[•▪◦‣●○■□–—*-]/
+
+    private static func isListMarker(_ glyphs: [Glyph]) -> Bool {
+        let text = String(decoding: glyphs.map(\.unit), as: UTF16.self).trimmingCharacters(in: .whitespaces)
+        return text.wholeMatch(of: listMarker) != nil
     }
 
     private static func mostCommonSize(_ glyphs: [Glyph]) -> Double {

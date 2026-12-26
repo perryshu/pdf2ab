@@ -199,6 +199,83 @@ private func spoken(_ blocks: [Block]) -> String {
         #expect(text.contains("optical character recognition"))
     }
 
+    /// A web page printed from a browser: the header sits close above the first body line,
+    /// which is itself inside the top margin.
+    @Test func browserHeaderAboveBodyInMarginIsRemoved() async throws {
+        func page(_ n: Int, _ body: [String]) -> [TextRun] {
+            [
+                TextRun(text: "The Glory of the Coming Lord | Online Library", x: 18, y: 768, size: 7),
+                TextRun(text: "10/2/17, 1:01 PM", x: 538, y: 768, size: 7),
+            ]
+                + TestPDF.lines(body, x: 46, top: 733, size: 15, leading: 22)
+                + [
+                    TextRun(text: "http://example.org/the-glory-of-the-coming-lord/", x: 18, y: 20, size: 7),
+                    TextRun(text: "Page \(n) of 2", x: 545, y: 20, size: 7),
+                ]
+        }
+        let first = ["On the first Easter morning they needed to know more", "than the fact of the"]
+        let second = ["empty tomb and of the angels reported by the women.", "‘I will be their God and David will be prince.’ (Ez 34:24)."]
+        let result = try await blocks(try TestPDF.make([page(1, first), page(2, second)], name: "browser"))
+
+        #expect(spoken(result) == (first + [second[0]]).joined(separator: " ") + " " + second[1])
+        #expect(result.filter { $0.removal == .header }.count == 4)
+        #expect(result.filter { $0.removal == .footer }.count == 2)
+        #expect(result.filter { $0.removal == .pageNumber }.count == 2)
+    }
+
+    @Test func browserSuperscriptMarkersAreRemoved() async throws {
+        let line = "Jacob stood beside him (the reading in the margin)."
+        let page =
+            TestPDF.lines([line + "     Because the Lord stood there."], top: 690, size: 15) + [
+                TextRun(text: "1", x: 72 + TestPDF.width(of: line, size: 15) + 0.3, y: 696, size: 12.5)
+            ]
+        let result = try await blocks(try TestPDF.make([page], name: "browser-sup"))
+        #expect(!spoken(result).contains("margin).1"))
+    }
+
+    @Test func hyphensThatAreDashesOrBeforeCapitalsAreKept() async throws {
+        let page = TestPDF.lines(
+            [
+                "They asked God to go with a sinful people-",
+                "yet not to destroy them. The people waited for a Priest-",
+                "King, and yet they did not know him.",
+            ], top: 690)
+        let result = try await blocks(try TestPDF.make([page], name: "dash-hyphens"))
+        #expect(
+            spoken(result)
+                == "They asked God to go with a sinful people-yet not to destroy them. The people waited for a Priest-King, and yet they did not know him."
+        )
+    }
+
+    @Test func wrappedTitleStaysOneBlock() async throws {
+        let page =
+            TestPDF.lines(
+                ["The Glory of the Coming Lord:", "Discovering Christ by Edmund P.", "Clowney"], top: 700, size: 30,
+                leading: 36)
+            + TestPDF.lines(
+                [
+                    "In southern California, where snow may be seen only on the",
+                    "peaks of the distant mountains, Santa rides a sleigh across",
+                    "the roof tiles of a Spanish hacienda every December night.",
+                ], top: 580, size: 15, leading: 22)
+        let result = try await blocks(try TestPDF.make([page], name: "wrapped-title"))
+        #expect(result.first?.kind == .title)
+        #expect(result.first?.text == "The Glory of the Coming Lord: Discovering Christ by Edmund P. Clowney")
+        #expect(result.count == 2)
+    }
+
+    @Test func numberedNoteKeepsItsNumber() async throws {
+        let page =
+            [TextRun(text: "1.", x: 72, y: 690, size: 15)]
+            + TestPDF.lines(
+                ["The word for dwell is really tented, an allusion to the", "tabernacle in the passage John cites."],
+                x: 110, top: 690, size: 15, leading: 22)
+        let result = try await blocks(try TestPDF.make([page], name: "numbered-note"))
+        #expect(
+            spoken(result) == "1. The word for dwell is really tented, an allusion to the tabernacle in the passage John cites.")
+        #expect(result.first?.kind == .listItem)
+    }
+
     @Test func unreadableFileThrowsPlainError() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("not-a-pdf.pdf")
         try Data("hello".utf8).write(to: url)
@@ -217,6 +294,19 @@ private func spoken(_ blocks: [Block]) -> String {
     ])
     func citations(input: String, expected: String) {
         #expect(Cleaner.removingCitations(from: input) == expected)
+    }
+
+    @Test(arguments: [
+        ("Jacob stood there (in the margin).1 Because the Lord", "Jacob stood there (in the margin). Because the Lord"),
+        ("full of grace and truth (Jn 1:14 NKJV).2 We have", "full of grace and truth (Jn 1:14 NKJV). We have"),
+        ("as the record says.’3 Then", "as the record says.’ Then"),
+        ("the end of the chapter.12", "the end of the chapter."),
+        ("See section 3.1 The method", "See section 3.1 The method"),
+        ("It was built in 1990.2 Thousands came.", "It was built in 1990.2 Thousands came."),
+        ("Read verses 1. 2 and 3.", "Read verses 1. 2 and 3."),
+    ])
+    func inlineNoteMarkers(input: String, expected: String) {
+        #expect(Cleaner.removingInlineNoteMarkers(from: input) == expected)
     }
 
     @Test func citationsStayByDefault() {
