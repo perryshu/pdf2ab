@@ -799,6 +799,7 @@ private struct BlockRow: View {
     var onReplaceWord: (NSRange, String) -> Void
     var onEditDictionary: () -> Void
     var onPronounce: (String) -> Void
+    @AppStorage(TextSize.key) private var textSize = 1.0
     var onToggleRemoved: () -> Void
     var onEdit: () -> Void
     var onRevert: () -> Void
@@ -1034,12 +1035,14 @@ private struct BlockRow: View {
 
     private var nsFont: NSFont {
         let manager = NSFontManager.shared
+        let font: NSFont
         switch block.kind {
-        case .title: return manager.convert(.preferredFont(forTextStyle: .title2), toHaveTrait: .boldFontMask)
-        case .heading: return manager.convert(.preferredFont(forTextStyle: .title3), toHaveTrait: .boldFontMask)
-        case .quote: return manager.convert(.preferredFont(forTextStyle: .body), toHaveTrait: .italicFontMask)
-        case .paragraph, .listItem: return .preferredFont(forTextStyle: .body)
+        case .title: font = manager.convert(.preferredFont(forTextStyle: .title2), toHaveTrait: .boldFontMask)
+        case .heading: font = manager.convert(.preferredFont(forTextStyle: .title3), toHaveTrait: .boldFontMask)
+        case .quote: font = manager.convert(.preferredFont(forTextStyle: .body), toHaveTrait: .italicFontMask)
+        case .paragraph, .listItem: font = .preferredFont(forTextStyle: .body)
         }
+        return TextSize.scaled(font, by: textSize)
     }
 
     private func startWordEdit(_ range: NSRange, _ rect: CGRect) {

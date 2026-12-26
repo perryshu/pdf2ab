@@ -505,6 +505,10 @@ struct Pronunciation: Codable, Equatable, Identifiable, Sendable {
     /// Plain-English notes about saved readings that could not be opened.
     private(set) var loadProblems: [String] = []
     var saveError: String?
+    /// The reading whose audiobook is being made, so its saved speech is not deleted meanwhile.
+    var creatingAudiobook: UUID?
+    /// Goes up each time saved speech is deleted, so screens that count it look again.
+    private(set) var savedSpeechChanges = 0
 
     let folder: URL
 
@@ -750,6 +754,13 @@ struct Pronunciation: Codable, Equatable, Identifiable, Sendable {
 
     func audioFolder(for id: UUID) -> URL {
         folder.appending(path: "\(id.uuidString)/Audio", directoryHint: .isDirectory)
+    }
+
+    /// Deletes the speech kept for a reading's audiobook. It is spoken again when needed.
+    func deleteSavedSpeech(for id: UUID) {
+        guard creatingAudiobook != id else { return }
+        try? FileManager.default.removeItem(at: audioFolder(for: id))
+        savedSpeechChanges += 1
     }
 
     /// The last audiobook made for a reading, if its file is still there.

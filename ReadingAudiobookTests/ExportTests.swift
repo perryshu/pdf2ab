@@ -176,4 +176,20 @@ private func temporaryFolder() -> URL {
         book.setChapterStart(true, block: book.blocks[1].id)
         #expect(book.chapterMarks.map { $0.title } == ["The Kingdom", "Bruce Waltke", "First Motif"])
     }
+
+    @MainActor @Test func savedSpeechIsDeletedExceptWhileItsAudiobookIsBeingMade() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "Speech-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = Library(folder: folder)
+        let busy = UUID(), idle = UUID()
+        for id in [busy, idle] {
+            try ChunkCache(folder: library.audioFolder(for: id), voice: "a").save([0.5], for: "Hello.")
+        }
+        library.creatingAudiobook = busy
+        library.deleteSavedSpeech(for: busy)
+        library.deleteSavedSpeech(for: idle)
+        #expect(FileManager.default.fileExists(atPath: library.audioFolder(for: busy).path(percentEncoded: false)))
+        #expect(!FileManager.default.fileExists(atPath: library.audioFolder(for: idle).path(percentEncoded: false)))
+        #expect(library.savedSpeechChanges == 1)
+    }
 }

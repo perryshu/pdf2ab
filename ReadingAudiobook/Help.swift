@@ -3,7 +3,7 @@ import SwiftUI
 /// The topics in the help window, in the order someone meets them while making an audiobook.
 enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
     case welcome, library, review, checks, fixingWords, dictionary, names, finding, chapters, voice, creating,
-        sharing, keyboard, problems
+        sharing, settings, keyboard, problems
 
     var id: String { rawValue }
 
@@ -21,6 +21,7 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
         case .voice: return "Voice and Listening"
         case .creating: return "Creating the Audiobook"
         case .sharing: return "Listening on an iPhone"
+        case .settings: return "Settings"
         case .keyboard: return "Keyboard Shortcuts"
         case .problems: return "If Something Goes Wrong"
         }
@@ -40,6 +41,7 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
         case .voice: return "waveform"
         case .creating: return "headphones"
         case .sharing: return "iphone"
+        case .settings: return "gearshape"
         case .keyboard: return "keyboard"
         case .problems: return "lifepreserver"
         }
@@ -50,7 +52,7 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
         ("Start Here", [.welcome, .library]),
         ("Getting the Text Right", [.review, .checks, .fixingWords, .dictionary, .finding]),
         ("Making the Audiobook", [.names, .voice, .chapters, .creating, .sharing]),
-        ("More", [.keyboard, .problems]),
+        ("More", [.settings, .keyboard, .problems]),
     ]
 }
 
@@ -106,6 +108,7 @@ struct HelpView: View {
         case .voice: VoiceHelp()
         case .creating: CreatingHelp()
         case .sharing: SharingHelp()
+        case .settings: SettingsHelp()
         case .keyboard: KeyboardHelp()
         case .problems: ProblemsHelp()
         }
@@ -294,6 +297,22 @@ struct HelpListenButton: View {
 
 // MARK: - Opening help
 
+/// The gear beside the help button, for people who don't look in the app menu.
+struct CornerSettingsButton: View {
+    var body: some View {
+        SettingsLink {
+            Image(systemName: "gearshape")
+                .font(.system(size: 13, weight: .semibold))
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(.regularMaterial))
+                .overlay(Circle().strokeBorder(.tertiary))
+        }
+        .buttonStyle(.plain)
+        .help("Settings: text size, voice and storage")
+        .accessibilityLabel("Settings")
+    }
+}
+
 /// The round ? in the corner of every screen.
 struct HelpButton: View {
     @Environment(\.openWindow) private var openWindow
@@ -358,6 +377,47 @@ struct WelcomeHelp: View {
             HStack(spacing: 16) {
                 HelpLink(.library)
                 HelpLink(.review)
+            }
+        }
+    }
+}
+
+// MARK: - Settings
+
+struct SettingsHelp: View {
+    @AppStorage(TextSize.key) private var textSize = 1.0
+
+    var body: some View {
+        HelpPage(
+            topic: .settings,
+            summary: "Settings changes how big the text is, which voice reads, and how much space the app uses."
+        ) {
+            HelpSection(title: "Opening Settings") {
+                HelpText("Click the gear button in the bottom-right corner of the window, beside **?**. You can also choose **Reading Audiobook > Settings…** in the menu bar, or press ⌘,.")
+            }
+            HelpSection(title: "General") {
+                HelpPoint("textformat.size", "**Text size** makes the text beside the PDF in Review bigger or smaller. The PDF has its own zoom buttons below it.")
+                HelpPoint("waveform", "**Voice** chooses who reads every reading. It is the same choice as on the Create Audiobook screen, where you can listen to each voice first.")
+            }
+            HelpSection(title: "Storage") {
+                HelpText("Storage shows how much space the app uses, with **Show in Finder** to see the files.")
+                HelpPoint("books.vertical", "**Readings and audiobooks** are your PDFs, your changes and the finished audiobooks.")
+                HelpPoint("waveform", "**Voice files** are needed to read aloud. They are downloaded once.")
+                HelpPoint("square.stack.3d.up", "**Saved speech** is the parts of an audiobook already spoken, kept so a stopped audiobook can continue. Delete it for one reading with the trash button, or all at once with **Delete All…**. Nothing is lost: deleted speech is simply spoken again when needed.")
+                HelpPoint("checkmark.square", "**Keep saved speech after an audiobook is finished** makes creating an audiobook again much faster after a small change, but uses more space. It is off at first.")
+            }
+            HelpTip("Saved speech for an audiobook that is being made right now can’t be deleted until it finishes or you stop it.")
+            HelpSection(title: "Text size, right here") {
+                HelpText("Pick a size to see how text in Review will look. This changes the real setting, the same as in Settings.")
+                Picker("Text size", selection: $textSize) {
+                    ForEach(TextSize.choices, id: \.scale) { choice in
+                        Text(choice.name).tag(choice.scale)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                Text("The Lord is my shepherd; I shall not want.")
+                    .font(.system(size: NSFont.preferredFont(forTextStyle: .body).pointSize * textSize))
             }
         }
     }

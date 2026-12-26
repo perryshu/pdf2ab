@@ -175,7 +175,7 @@ struct CreatingHelp: View {
             HelpSection(title: "When it is finished") {
                 HelpText("You will see **Your audiobook is ready** with the file’s name. The file is an audiobook (.m4b) with a chapter marker at the start of each chapter, so a player can skip between them.")
                 HelpText("Click **Share or AirDrop…** to send it to your iPhone, or **Show in Finder** to see the file. **Choose Different Chapters…** takes you back to the choices to make it again.")
-                HelpText("If you change the reading, its names or the voice afterwards, the screen says “This reading or its voice changed after its audiobook was made.” Click **Create Audiobook** to make it again with your changes.")
+                HelpText("If you change the reading, its names or the voice afterwards, the screen says “This reading or its voice changed after its audiobook was made.” Click **Create Audiobook** to make it again with your changes. To make this quicker, turn on **Keep saved speech after an audiobook is finished** in Settings, so only the changed parts are spoken again.")
             }
             HelpTip("A long reading can take a while to make. Let it run while you do something else, or click **Stop** and continue later. Nothing is lost.")
             CreatingTryIt()
@@ -332,6 +332,7 @@ struct KeyboardHelp: View {
                     ("⌘Z", "Undo the last change"),
                     ("⇧⌘Z", "Redo it"),
                     ("⌘?", "Open this help"),
+                    ("⌘,", "Open Settings"),
                 ])
             }
             HelpTip("The arrow keys, Delete and Return only work after you click a paragraph in the text. If they do nothing, click a paragraph and try again. Double-clicking a paragraph also edits it.")

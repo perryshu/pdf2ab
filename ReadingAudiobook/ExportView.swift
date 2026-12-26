@@ -19,6 +19,9 @@ import SwiftUI
 
     var isRunning: Bool { stage == .speaking || stage == .saving }
 
+    /// Settings: keep saved speech after finishing, so making the audiobook again is quick.
+    static let keepsSpeechKey = "keepsSavedSpeech"
+
     func start(
         _ plan: AudiobookPlan, cache: ChunkCache, to url: URL, onFinished: @escaping @MainActor () -> Void
     ) {
@@ -45,8 +48,10 @@ import SwiftUI
                 stage = .saving
                 try await AudiobookMaker.write(plan, cache: cache, to: url)
                 // The finished file is a fraction of the size of the saved speech, which is
-                // only needed to continue an unfinished audiobook.
-                try? FileManager.default.removeItem(at: cache.folder)
+                // only needed to continue an unfinished audiobook or to remake it quickly.
+                if !UserDefaults.standard.bool(forKey: Self.keepsSpeechKey) {
+                    try? FileManager.default.removeItem(at: cache.folder)
+                }
                 onFinished()
                 stage = .finished
             } catch {
@@ -133,9 +138,12 @@ struct ExportView: View {
             } message: {
                 Text("What is done so far is kept, so you can continue later.")
             }
-            .task(id: signature) {
+            .task(id: "\(signature)\n\(library.savedSpeechChanges)") {
                 let texts = plan.texts
                 alreadySpoken = await Task.detached { texts.count { cache.contains($0) } }.value
+            }
+            .onChange(of: job.isRunning) {
+                library.creatingAudiobook = job.isRunning ? readingID : nil
             }
             .onChange(of: job.stage) {
                 if job.stage == .ready {
@@ -144,6 +152,7 @@ struct ExportView: View {
             }
             .onDisappear {
                 job.stop()
+                library.creatingAudiobook = nil
                 preview.stop()
             }
         }

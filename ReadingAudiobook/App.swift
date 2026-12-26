@@ -24,6 +24,11 @@ struct ReadingAudiobookApp: App {
                 .environment(help)
         }
         .defaultSize(width: 1000, height: 720)
+
+        Settings {
+            SettingsView()
+                .environment(library)
+        }
     }
 }
 
@@ -49,8 +54,11 @@ struct ContentView: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            HelpButton(topic: helpTopic)
-                .padding(10)
+            HStack(spacing: 8) {
+                CornerSettingsButton()
+                HelpButton(topic: helpTopic)
+            }
+            .padding(10)
         }
         .alert(
             "Couldn’t save",
