@@ -514,6 +514,24 @@ enum PDFExtractor {
     }
 
     private static func scannedMatches(of word: String, on page: PDFPage, within area: CGRect) async -> [CGRect] {
+        // The same misreading usually comes back; if not, the word closest in spelling.
+        var exact: [CGRect] = []
+        var closest: (distance: Int, bounds: CGRect)?
+        for found in await scannedWords(on: page, within: area) {
+            if found.text == word {
+                exact.append(found.bounds)
+            } else {
+                let distance = Quality.editDistance(Array(found.text.lowercased()), Array(word.lowercased()))
+                if distance <= 2, distance < (closest?.distance ?? .max) { closest = (distance, found.bounds) }
+            }
+        }
+        if !exact.isEmpty { return exact }
+        return closest.map { [$0.bounds] } ?? []
+    }
+
+    /// Reads an area of a scanned page again and returns its words with their boxes in page
+    /// space, in reading order.
+    private static func scannedWords(on page: PDFPage, within area: CGRect) async -> [(text: String, bounds: CGRect)] {
         guard page.rotation % 360 == 0, let (pageRect, image) = renderForOCR(page) else { return [] }
         let box = page.bounds(for: .mediaBox)
         // Vision measures from the image corner; blocks are in page space.
@@ -533,26 +551,93 @@ enum PDFExtractor {
         let lines = observations.flatMap(\.document.text.lines).sorted {
             $0.boundingBox.origin.y > $1.boundingBox.origin.y
         }
-        // The same misreading usually comes back; if not, the word closest in spelling.
-        var exact: [CGRect] = []
-        var closest: (distance: Int, bounds: CGRect)?
+        var words: [(text: String, bounds: CGRect)] = []
         for line in lines {
             guard let candidate = line.topCandidates(1).first else { continue }
             let string = candidate.string
             string.enumerateSubstrings(in: string.startIndex..., options: .byWords) { token, range, _, _ in
                 guard let token, let rectangle = candidate.boundingBox(for: range) else { return }
                 let found = rectangle.boundingBox.toImageCoordinates(local.size, origin: .lowerLeft)
-                let bounds = found.offsetBy(dx: local.minX + box.minX, dy: local.minY + box.minY)
-                if token == word {
-                    exact.append(bounds)
-                } else {
-                    let distance = Quality.editDistance(Array(token.lowercased()), Array(word.lowercased()))
-                    if distance <= 2, distance < (closest?.distance ?? .max) { closest = (distance, bounds) }
-                }
+                words.append((token, found.offsetBy(dx: local.minX + box.minX, dy: local.minY + box.minY)))
             }
         }
-        if !exact.isEmpty { return exact }
-        return closest.map { [$0.bounds] } ?? []
+        return words
+    }
+
+    // MARK: - The word under a click
+
+    /// The word printed at a point on the PDF, and which copy of that word in the block it is,
+    /// counted from 0 in reading order the same way `locateWord` counts. `regions` are the
+    /// block's regions up to and including the clicked one, which comes last. A scanned page
+    /// is read again around the block, as only whole lines were kept from the first read.
+    static func word(
+        at point: CGPoint, in regions: [Block.Region], scanned: Bool, of url: URL
+    ) async -> (word: String, occurrence: Int, bounds: CGRect)? {
+        guard let clicked = regions.last, let document = PDFDocument(url: url),
+            let clickedPage = document.page(at: clicked.page)
+        else { return nil }
+
+        if !scanned {
+            guard let selection = clickedPage.selectionForWord(at: point), let string = selection.string else {
+                return nil
+            }
+            let word = string.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+            // Between words PDFKit can return the nearest one, which was not clicked.
+            let bounds = selection.bounds(for: clickedPage)
+            guard word.contains(where: \.isLetter), bounds.insetBy(dx: -2, dy: -2).contains(point) else { return nil }
+            var earlier = 0
+            for (index, region) in regions.enumerated() {
+                guard let page = document.page(at: region.page) else { continue }
+                let matches = textLayerMatches(of: word, on: page, within: region.bounds)
+                if index == regions.count - 1 {
+                    guard let hit = matches.firstIndex(where: { $0.intersects(bounds) }) else { return nil }
+                    return (word, earlier + hit, matches[hit])
+                }
+                earlier += matches.count
+            }
+            return nil
+        }
+
+        var earlierWords: [String] = []
+        for region in regions.dropLast() {
+            guard let page = document.page(at: region.page) else { continue }
+            earlierWords += await scannedWords(on: page, within: region.bounds).map(\.text)
+            if Task.isCancelled { return nil }
+        }
+        let words = await scannedWords(on: clickedPage, within: clicked.bounds)
+        guard !Task.isCancelled,
+            let hit = words.firstIndex(where: { $0.bounds.insetBy(dx: -2, dy: -2).contains(point) }),
+            words[hit].text.contains(where: \.isLetter)
+        else { return nil }
+        let word = words[hit].text
+        let occurrence = (earlierWords + words[..<hit].map(\.text)).filter { $0 == word }.count
+        return (word, occurrence, words[hit].bounds)
+    }
+
+    /// Where the `occurrence`-th copy of a word read from the PDF is in a block's text. If the
+    /// text spells it differently, as when a scan is read differently the second time, the
+    /// closest spellings are counted instead. Nil when no word is close enough or the copies
+    /// do not add up, as marking the wrong word is worse than marking none.
+    static func range(ofWord word: String, occurrence: Int, in text: String) -> NSRange? {
+        let exact = wholeWordRanges(of: word, in: text)
+        if !exact.isEmpty { return occurrence < exact.count ? exact[occurrence] : nil }
+
+        let limit = word.count <= 2 ? 0 : word.count <= 4 ? 1 : 2
+        let target = Array(word.lowercased())
+        var best: [NSRange] = []
+        var bestDistance = limit + 1
+        text.enumerateSubstrings(in: text.startIndex..., options: .byWords) { token, range, _, _ in
+            guard let token else { return }
+            let distance = Quality.editDistance(Array(token.lowercased()), target)
+            guard distance <= limit else { return }
+            if distance < bestDistance {
+                bestDistance = distance
+                best = [NSRange(range, in: text)]
+            } else if distance == bestDistance {
+                best.append(NSRange(range, in: text))
+            }
+        }
+        return occurrence < best.count ? best[occurrence] : nil
     }
 
     // MARK: - Text Vision did not read
