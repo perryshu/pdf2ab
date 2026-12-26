@@ -4,7 +4,7 @@ import Observation
 
 /// A piece of a reading in reading order: a heading, paragraph, list item and so on.
 struct Block: Codable, Hashable, Identifiable, Sendable {
-    enum Kind: String, Codable, Sendable {
+    enum Kind: String, Codable, Sendable, CaseIterable {
         case title, heading, paragraph, listItem, quote
 
         var label: String {
@@ -74,6 +74,13 @@ struct Block: Codable, Hashable, Identifiable, Sendable {
     var flagDismissed = false
     /// Text the person typed in because extraction missed it.
     var addedByUser = false
+    /// Nil follows the kind: titles and headings start chapters. Optional, like the
+    /// other choices below, so readings saved before them still open.
+    var chapterStart: Bool?
+    /// A chapter name other than the text read aloud.
+    var chapterTitle: String?
+
+    var startsChapter: Bool { chapterStart ?? (kind == .title || kind == .heading) }
 
     var isRemoved: Bool { removedByUser ?? (removal != nil) }
 
@@ -107,8 +114,73 @@ struct Reading: Codable, Identifiable, Sendable {
     /// later changes are missing from it.
     var audiobookFileName: String?
     var audiobookSignature: String?
+    /// Chapters, by the id of the block that starts them, to leave out of the audiobook.
+    var excludedChapters: Set<UUID>?
 
     var spokenText: String { Cleaner.spokenText(of: blocks, removingCitations: removesCitations) }
+
+    /// The blocks that will be read, with the text as it will be read.
+    var spokenBlocks: [(block: Block, text: String)] {
+        blocks.filter { !$0.isRemoved }.compactMap { block in
+            var text = block.currentText
+            if removesCitations { text = Cleaner.removingCitations(from: text) }
+            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : (block, text)
+        }
+    }
+
+    struct ChapterMark: Equatable, Sendable {
+        /// The block the chapter starts with; also the chapter's id.
+        var blockID: UUID
+        var title: String
+        /// True when made every few pages because nothing marks where chapters start.
+        var fromPages: Bool
+    }
+
+    /// A heading names its chapter; a paragraph marked as a chapter start lends its first words.
+    private static func chapterName(_ text: String, of block: Block) -> String {
+        guard block.kind != .title, block.kind != .heading else { return text }
+        let words = text.split(whereSeparator: \.isWhitespace)
+        return words.count <= 8 ? text : words.prefix(8).joined(separator: " ") + "…"
+    }
+
+    /// Without marked chapters, one starts every this many pages, so a player can still skip around.
+    static let pagesPerChapter = 5
+
+    /// Where chapters start, in reading order. Headings and blocks the person marked start
+    /// chapters, and anything before the first one is a chapter named after the reading.
+    var chapterMarks: [ChapterMark] {
+        let spoken = spokenBlocks
+        guard let first = spoken.first?.block else { return [] }
+        let marked = spoken.enumerated().filter { $0.element.block.startsChapter }
+        if marked.contains(where: { $0.offset > 0 }) {
+            var marks = marked.map { item in
+                ChapterMark(
+                    blockID: item.element.block.id,
+                    title: item.element.block.chapterTitle ?? Self.chapterName(item.element.text, of: item.element.block),
+                    fromPages: false)
+            }
+            if marked.first?.offset != 0 {
+                marks.insert(ChapterMark(blockID: first.id, title: first.chapterTitle ?? title, fromPages: false), at: 0)
+            }
+            return marks
+        }
+        if pageCount <= Self.pagesPerChapter {
+            return [ChapterMark(blockID: first.id, title: first.chapterTitle ?? title, fromPages: true)]
+        }
+        var marks: [ChapterMark] = []
+        var group = -1
+        for (index, item) in spoken.enumerated() where item.block.page / Self.pagesPerChapter != group {
+            group = item.block.page / Self.pagesPerChapter
+            // A break the person removed joins these pages to the chapter before.
+            guard index == 0 || item.block.chapterStart != false else { continue }
+            let firstPage = group * Self.pagesPerChapter + 1
+            let lastPage = min(firstPage + Self.pagesPerChapter - 1, pageCount)
+            let pages = firstPage == lastPage ? "Page \(firstPage)" : "Pages \(firstPage)–\(lastPage)"
+            marks.append(ChapterMark(blockID: item.block.id, title: item.block.chapterTitle ?? pages, fromPages: true))
+        }
+        return marks
+    }
 
     static func decode(from data: Data) throws -> Reading {
         struct Version: Decodable { var formatVersion: Int }
@@ -147,6 +219,29 @@ struct Reading: Codable, Identifiable, Sendable {
     mutating func revertText(block id: UUID) {
         guard let index = index(of: id) else { return }
         blocks[index].editedText = nil
+    }
+
+    mutating func setKind(_ kind: Block.Kind, block id: UUID) {
+        guard let index = index(of: id) else { return }
+        blocks[index].kind = kind
+    }
+
+    mutating func setChapterStart(_ starts: Bool, block id: UUID) {
+        guard let index = index(of: id) else { return }
+        blocks[index].chapterStart = starts
+    }
+
+    /// A blank name goes back to the default: the heading's text, or the reading's title.
+    mutating func renameChapter(_ title: String, block id: UUID) {
+        guard let index = index(of: id) else { return }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        blocks[index].chapterTitle = trimmed.isEmpty ? nil : trimmed
+    }
+
+    mutating func setChapter(_ id: UUID, included: Bool) {
+        var excluded = excludedChapters ?? []
+        if included { excluded.remove(id) } else { excluded.insert(id) }
+        excludedChapters = excluded.isEmpty ? nil : excluded
     }
 
     /// Adds an empty block after `id` for text that extraction missed, and returns its id.
@@ -316,10 +411,9 @@ enum LibraryError: LocalizedError {
         return FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) ? url : nil
     }
 
-    /// Where a new audiobook for the reading goes, named after its title. Kept beside the
-    /// reading in Application Support, which is never synced to iCloud.
-    func newAudiobookURL(for id: UUID) -> URL {
-        let title = reading(id)?.title ?? "Audiobook"
+    /// Where a new audiobook for the reading goes. Kept beside the reading in Application
+    /// Support, which is never synced to iCloud.
+    func newAudiobookURL(for id: UUID, named title: String) -> URL {
         let name = String(title.map { "/:\\".contains($0) ? "-" : $0 }.prefix(120)).trimmingCharacters(in: .whitespaces)
         return folder.appending(path: "\(id.uuidString)/\(name.isEmpty ? "Audiobook" : name).m4b")
     }

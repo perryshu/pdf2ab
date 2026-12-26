@@ -9,6 +9,8 @@ struct AudiobookPlan: Equatable, Sendable {
     }
 
     struct Chapter: Equatable, Sendable {
+        /// The block the chapter starts with.
+        var id: UUID
         var title: String
         var parts: [Part]
     }
@@ -16,8 +18,6 @@ struct AudiobookPlan: Equatable, Sendable {
     static let paragraphPause = 0.6
     static let beforeHeadingPause = 1.5
     static let afterHeadingPause = 0.8
-    /// Without headings a chapter starts every few pages, so a player can still skip around.
-    static let pagesPerChapter = 5
 
     var title: String
     var chapters: [Chapter]
@@ -35,40 +35,27 @@ struct AudiobookPlan: Equatable, Sendable {
         self.chapters = chapters
     }
 
-    init(reading: Reading) {
+    /// The chapters chosen for the audiobook, or all of them with `allChapters`.
+    init(reading: Reading, allChapters: Bool = false) {
         title = reading.title
-        let spoken: [(block: Block, text: String)] = reading.blocks.filter { !$0.isRemoved }.compactMap { block in
-            var text = block.currentText
-            if reading.removesCitations { text = Cleaner.removingCitations(from: text) }
-            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty ? nil : (block, text)
-        }
+        let spoken = reading.spokenBlocks
+        let marks = Dictionary(reading.chapterMarks.map { ($0.blockID, $0.title) }, uniquingKeysWith: { first, _ in first })
         func isHeading(_ block: Block) -> Bool { block.kind == .title || block.kind == .heading }
-        let usesHeadings = spoken.contains { $0.block.kind == .heading }
 
         var chapters: [Chapter] = []
-        var pageGroup = -1
         for (index, item) in spoken.enumerated() {
-            if usesHeadings {
-                if chapters.isEmpty || isHeading(item.block) {
-                    chapters.append(Chapter(title: isHeading(item.block) ? item.text : reading.title, parts: []))
-                }
-            } else if reading.pageCount <= Self.pagesPerChapter {
-                if chapters.isEmpty { chapters.append(Chapter(title: reading.title, parts: [])) }
-            } else if item.block.page / Self.pagesPerChapter != pageGroup {
-                pageGroup = item.block.page / Self.pagesPerChapter
-                let first = pageGroup * Self.pagesPerChapter + 1
-                let last = min(first + Self.pagesPerChapter - 1, reading.pageCount)
-                chapters.append(Chapter(title: first == last ? "Page \(first)" : "Pages \(first)–\(last)", parts: []))
+            if let title = marks[item.block.id] {
+                chapters.append(Chapter(id: item.block.id, title: title, parts: []))
             }
-
+            guard !chapters.isEmpty else { continue }
             let nextIsHeading = index + 1 < spoken.count && isHeading(spoken[index + 1].block)
             let pause =
                 nextIsHeading
                 ? Self.beforeHeadingPause : isHeading(item.block) ? Self.afterHeadingPause : Self.paragraphPause
             chapters[chapters.count - 1].parts += [.speech(item.text), .pause(pause)]
         }
-        self.chapters = chapters
+        let excluded = allChapters ? [] : reading.excludedChapters ?? []
+        self.chapters = chapters.filter { !excluded.contains($0.id) }
     }
 
     /// Changes whenever anything that would be heard changes.

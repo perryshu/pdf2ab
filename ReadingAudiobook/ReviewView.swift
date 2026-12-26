@@ -18,6 +18,8 @@ struct ReviewView: View {
     @State private var draft = ""
     @State private var checksExpanded = true
     @State private var showsIgnored = false
+    @State private var renamingChapter: Reading.ChapterMark?
+    @State private var chapterName = ""
 
     var body: some View {
         if let reading = library.reading(readingID) {
@@ -32,6 +34,17 @@ struct ReviewView: View {
                     .frame(minWidth: 420, idealWidth: 640)
             }
             .navigationTitle(reading.title)
+            .alert(
+                "Rename Chapter",
+                isPresented: Binding(get: { renamingChapter != nil }, set: { if !$0 { renamingChapter = nil } }),
+                presenting: renamingChapter
+            ) { mark in
+                TextField("Chapter name", text: $chapterName)
+                Button("Rename") { library.update(readingID) { $0.renameChapter(chapterName, block: mark.blockID) } }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("The name shows in the audiobook player. What is read aloud does not change.")
+            }
             .toolbar {
                 ToolbarItem(placement: .navigation) {
                     Button(action: onClose) {
@@ -88,13 +101,17 @@ struct ReviewView: View {
         let byPage = Dictionary(grouping: reading.blocks, by: \.page)
         let underlined = reading.underlinedPages
         let scanned = Set(reading.scannedPages)
+        let marks = reading.chapterMarks
+        let chapters = Dictionary(
+            marks.enumerated().map { ($0.element.blockID, ChapterBadge(number: $0.offset + 1, mark: $0.element)) },
+            uniquingKeysWith: { first, _ in first })
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4, pinnedViews: [.sectionHeaders]) {
                     ForEach(byPage.keys.sorted(), id: \.self) { page in
                         Section {
                             ForEach(byPage[page] ?? []) { block in
-                                row(block, underlined: underlined.contains(page))
+                                row(block, underlined: underlined.contains(page), chapter: chapters[block.id])
                                     .id(block.id)
                             }
                         } header: {
@@ -137,11 +154,18 @@ struct ReviewView: View {
         .background(.bar)
     }
 
-    private func row(_ block: Block, underlined: Bool) -> some View {
+    private func row(_ block: Block, underlined: Bool, chapter: ChapterBadge?) -> some View {
         BlockRow(
             block: block, isSelected: selection == block.id, isEditing: editing == block.id, draft: $draft,
-            underlinesUnknownWords: underlined,
+            underlinesUnknownWords: underlined, chapter: chapter,
             onSelect: { select(block, movingPDF: true) },
+            onSetKind: { kind in library.update(readingID) { $0.setKind(kind, block: block.id) } },
+            onSetChapterStart: { starts in library.update(readingID) { $0.setChapterStart(starts, block: block.id) } },
+            onRenameChapter: {
+                guard let chapter else { return }
+                chapterName = chapter.mark.title
+                renamingChapter = chapter.mark
+            },
             onToggleRemoved: { library.update(readingID) { $0.setRemoved(!block.isRemoved, block: block.id) } },
             onEdit: { startEditing(block) },
             onRevert: {
@@ -302,13 +326,23 @@ private struct ChecksPanel: View {
 
 // MARK: - One block
 
+/// Shown above a block that starts a chapter.
+private struct ChapterBadge {
+    var number: Int
+    var mark: Reading.ChapterMark
+}
+
 private struct BlockRow: View {
     let block: Block
     let isSelected: Bool
     let isEditing: Bool
     @Binding var draft: String
     let underlinesUnknownWords: Bool
+    let chapter: ChapterBadge?
     var onSelect: () -> Void
+    var onSetKind: (Block.Kind) -> Void
+    var onSetChapterStart: (Bool) -> Void
+    var onRenameChapter: () -> Void
     var onToggleRemoved: () -> Void
     var onEdit: () -> Void
     var onRevert: () -> Void
@@ -322,10 +356,20 @@ private struct BlockRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let chapter {
+                Label("Chapter \(chapter.number): \(chapter.mark.title)", systemImage: "bookmark.fill")
+                    .font(.caption.bold())
+                    .lineLimit(1)
+                    .foregroundStyle(Color.accentColor)
+            }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(label)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if block.isRemoved {
+                    Text(label)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    kindMenu
+                }
                 if block.editedText != nil {
                     Text("Edited")
                         .font(.caption)
@@ -385,6 +429,16 @@ private struct BlockRow: View {
                     }
                     Button("Add Text Below", action: onAddBelow)
                         .help("Type in text the PDF reading missed")
+                    if let chapter {
+                        Button("Rename Chapter…", action: onRenameChapter)
+                        if chapter.number > 1 {
+                            Button("Remove Chapter Break") { onSetChapterStart(false) }
+                                .help("Join this to the chapter before")
+                        }
+                    } else if !block.isRemoved {
+                        Button("Start Chapter Here") { onSetChapterStart(true) }
+                            .help("Make a new chapter in the audiobook begin with this")
+                    }
                     if block.addedByUser {
                         Button("Delete", role: .destructive, action: onDelete)
                     }
@@ -399,6 +453,31 @@ private struct BlockRow: View {
         )
         .contentShape(Rectangle())
         .onTapGesture { if !isEditing { onSelect() } }
+    }
+
+    /// What kind of text this is. Changing it changes how it looks, the pauses around it,
+    /// and whether it starts a chapter.
+    private var kindMenu: some View {
+        Menu {
+            ForEach(Block.Kind.allCases, id: \.self) { kind in
+                Button {
+                    onSetKind(kind)
+                } label: {
+                    if kind == block.kind {
+                        Label(kind.label, systemImage: "checkmark")
+                    } else {
+                        Text(kind.label)
+                    }
+                }
+            }
+        } label: {
+            Text(block.addedByUser ? "Added by you · \(block.kind.label)" : block.kind.label)
+                .font(.caption)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.borderless)
+        .fixedSize()
+        .help("Change what kind of text this is")
     }
 
     private var label: String {

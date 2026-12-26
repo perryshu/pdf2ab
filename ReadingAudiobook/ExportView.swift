@@ -44,6 +44,9 @@ import SwiftUI
                 }
                 stage = .saving
                 try await AudiobookMaker.write(plan, cache: cache, to: url)
+                // The finished file is a fraction of the size of the saved speech, which is
+                // only needed to continue an unfinished audiobook.
+                try? FileManager.default.removeItem(at: cache.folder)
                 onFinished()
                 stage = .finished
             } catch {
@@ -72,7 +75,10 @@ struct ExportView: View {
     /// Pieces already spoken by an earlier, stopped run.
     @State private var alreadySpoken = 0
     @State private var confirmingLeave = false
-    @State private var showsChapters = false
+    /// Shows the choices again after an audiobook is finished.
+    @State private var choosing = false
+    @State private var renaming: Reading.ChapterMark?
+    @State private var newName = ""
 
     var body: some View {
         if let reading = library.reading(readingID) {
@@ -98,6 +104,17 @@ struct ExportView: View {
                     }
                     .help("Back to the text")
                 }
+            }
+            .alert(
+                "Rename Chapter",
+                isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }),
+                presenting: renaming
+            ) { mark in
+                TextField("Chapter name", text: $newName)
+                Button("Rename") { library.update(readingID) { $0.renameChapter(newName, block: mark.blockID) } }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("The name shows in the audiobook player. What is read aloud does not change.")
             }
             .confirmationDialog("Stop creating the audiobook?", isPresented: $confirmingLeave) {
                 Button("Stop and Go Back") {
@@ -129,14 +146,18 @@ struct ExportView: View {
         case .speaking, .saving:
             working(reading)
         case .finished:
-            if let existing { finished(existing) }
+            if let existing, !choosing {
+                finished(existing)
+            } else {
+                ready(reading: reading, plan: plan, outdated: false, cache: cache, signature: signature)
+            }
         case .failed(let message):
             problem(title: "The audiobook couldn’t be made", message: message)
             startButton("Try Again", plan: plan, cache: cache, signature: signature)
         case .unspoken(let texts):
             unspoken(texts, plan: plan, cache: cache, signature: signature)
         case .ready:
-            if let existing, isCurrent {
+            if let existing, isCurrent, !choosing {
                 finished(existing)
             } else {
                 ready(reading: reading, plan: plan, outdated: existing != nil, cache: cache, signature: signature)
@@ -159,22 +180,9 @@ struct ExportView: View {
                 )
                 .foregroundStyle(.orange)
             }
-            VStack(alignment: .leading, spacing: 6) {
-                Text(listeningTime(plan))
-                    .font(.title3)
-                Text(plan.chapters.count == 1 ? "1 chapter" : "\(plan.chapters.count) chapters")
-                    .foregroundStyle(.secondary)
-            }
-            DisclosureGroup("Chapters", isExpanded: $showsChapters) {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(plan.chapters.enumerated()), id: \.offset) { index, chapter in
-                        Text("\(index + 1). \(chapter.title)")
-                            .lineLimit(1)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, 6)
-            }
+            Text(plan.texts.isEmpty ? "Choose at least one chapter." : listeningTime(plan))
+                .font(.title3)
+            chapterList(reading: reading, plan: plan)
             if alreadySpoken > 0, alreadySpoken < plan.texts.count {
                 Label(
                     "\(alreadySpoken) of \(plan.texts.count) parts were made before, so it will continue from there.",
@@ -186,6 +194,59 @@ struct ExportView: View {
             Text("Your Mac stays awake until it is done. You can stop at any time and continue later, even after quitting.")
                 .foregroundStyle(.secondary)
         }
+    }
+
+    private func chapterList(reading: Reading, plan: AudiobookPlan) -> some View {
+        let marks = reading.chapterMarks
+        let included = Set(plan.chapters.map(\.id))
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(marks.count == 1 ? "1 chapter" : "Chapters: \(included.count) of \(marks.count) included")
+                    .font(.headline)
+                Spacer()
+                if marks.count > 1, included.count < marks.count {
+                    Button("Include All") {
+                        library.update(readingID) { $0.excludedChapters = nil }
+                    }
+                    .controlSize(.small)
+                }
+            }
+            ForEach(Array(marks.enumerated()), id: \.element.blockID) { index, mark in
+                HStack(spacing: 8) {
+                    if marks.count > 1 {
+                        Toggle(
+                            isOn: Binding(
+                                get: { included.contains(mark.blockID) },
+                                set: { value in library.update(readingID) { $0.setChapter(mark.blockID, included: value) } })
+                        ) {
+                            Text("\(index + 1). \(mark.title)")
+                                .lineLimit(1)
+                        }
+                        .toggleStyle(.checkbox)
+                    } else {
+                        Text(mark.title)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Button("Rename", systemImage: "pencil") {
+                        newName = mark.title
+                        renaming = mark
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help("Rename this chapter")
+                }
+            }
+            Text(
+                marks.first?.fromPages == true
+                    ? "This reading has no headings, so a chapter starts every few pages. To choose your own, go back to Review, select where a chapter should start, and choose Start Chapter Here."
+                    : "Chapters start at headings. To change them, go back to Review and select a block."
+            )
+            .font(.callout)
+            .foregroundStyle(.secondary)
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 10).fill(.quaternary.opacity(0.5)))
     }
 
     private func working(_ reading: Reading) -> some View {
@@ -234,6 +295,8 @@ struct ExportView: View {
             .controlSize(.extraLarge)
             Text("To listen on an iPhone, choose AirDrop, then open the file in BookPlayer.")
                 .foregroundStyle(.secondary)
+            Button("Choose Different Chapters…") { choosing = true }
+                .buttonStyle(.link)
         }
     }
 
@@ -274,16 +337,27 @@ struct ExportView: View {
 
     private func startButton(_ title: String, plan: AudiobookPlan, cache: ChunkCache, signature: String) -> some View {
         Button(title) {
-            let url = library.newAudiobookURL(for: readingID)
+            let url = library.newAudiobookURL(for: readingID, named: fileName(plan))
+            choosing = false
             job.start(plan, cache: cache, to: url) {
                 library.recordAudiobook(readingID, at: url, signature: signature)
             }
         }
+        .disabled(plan.texts.isEmpty)
         .buttonStyle(.borderedProminent)
         .controlSize(.extraLarge)
     }
 
     // MARK: - Wording
+
+    /// The reading's title, plus which chapters when only some are included.
+    private func fileName(_ plan: AudiobookPlan) -> String {
+        guard let reading = library.reading(readingID) else { return plan.title }
+        let all = reading.chapterMarks.count
+        if plan.chapters.count == all || all <= 1 { return plan.title }
+        if plan.chapters.count == 1, let chapter = plan.chapters.first { return "\(plan.title) - \(chapter.title)" }
+        return "\(plan.title) - \(plan.chapters.count) of \(all) chapters"
+    }
 
     /// Kokoro reads at about 15 characters a second at normal speed.
     private func listeningTime(_ plan: AudiobookPlan) -> String {

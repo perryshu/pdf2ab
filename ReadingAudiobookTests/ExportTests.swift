@@ -45,6 +45,51 @@ private func temporaryFolder() -> URL {
         #expect(short.chapters.map(\.title) == ["A Reading"])
     }
 
+    @Test func chaptersCanBeMarkedRemovedRenamedAndLeftOut() {
+        var item = reading([
+            block("Opening words."),
+            block("Part One", kind: .heading),
+            block("A paragraph that should start a chapter."),
+            block("Part Two", kind: .heading),
+            block("Last words."),
+        ])
+        let ids = item.blocks.map(\.id)
+        item.setChapterStart(true, block: ids[2])
+        item.setChapterStart(false, block: ids[3])
+        item.renameChapter("The Middle", block: ids[2])
+        #expect(AudiobookPlan(reading: item).chapters.map(\.title) == ["A Reading", "Part One", "The Middle"])
+        // Renaming changes the chapter name, not what is read.
+        #expect(AudiobookPlan(reading: item).texts.contains("A paragraph that should start a chapter."))
+
+        item.setChapter(ids[1], included: false)
+        let chosen = AudiobookPlan(reading: item)
+        #expect(chosen.chapters.map(\.title) == ["A Reading", "The Middle"])
+        #expect(!chosen.texts.contains("Part One"))
+        #expect(AudiobookPlan(reading: item, allChapters: true).chapters.count == 3)
+
+        item.renameChapter("  ", block: ids[2])
+        #expect(item.chapterMarks.map { $0.title } == ["A Reading", "Part One", "A paragraph that should start a chapter."])
+    }
+
+    @Test func pageChaptersCanBeRenamedAndJoined() {
+        var item = reading((0..<12).map { block("Page \($0 + 1) text.", page: $0) }, pages: 12)
+        let sixth = item.blocks[5].id
+        item.renameChapter("Middle Pages", block: sixth)
+        #expect(item.chapterMarks.map { $0.title } == ["Pages 1–5", "Middle Pages", "Pages 11–12"])
+        #expect(item.chapterMarks.allSatisfy { $0.fromPages })
+
+        item.setChapterStart(false, block: sixth)
+        #expect(item.chapterMarks.map { $0.title } == ["Pages 1–5", "Pages 11–12"])
+        #expect(AudiobookPlan(reading: item).chapters.first?.parts.count == 20)
+    }
+
+    @Test func typeChangesMoveChapters() {
+        var item = reading([block("Intro."), block("Not really a heading", kind: .heading), block("More.")])
+        #expect(item.chapterMarks.count == 2)
+        item.setKind(.paragraph, block: item.blocks[1].id)
+        #expect(item.chapterMarks.count == 1)
+    }
+
     @Test func editsRestoresAndCitationsAreFollowed() {
         var item = reading([block("Kept (Smith, 2020)."), block("Footnote", removal: .footnote)])
         item.blocks[1].removedByUser = false
